@@ -58,6 +58,23 @@ inspection_media_disks() {
         | .name'
 }
 
+inspection_media_pcie_addresses() {
+    local disk node address
+    while IFS= read -r disk; do
+        # USB and SATA disks can share a controller with inspected devices.
+        [[ $disk =~ ^nvme[0-9]+n[0-9]+$ ]] || continue
+        node=$(readlink -e -- "/sys/class/block/$disk") || continue
+        while [[ $node == /sys/* ]]; do
+            address=${node##*/}
+            if [[ $address =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]; then
+                printf '%s\n' "$address"
+                break
+            fi
+            node=${node%/*}
+        done
+    done < <(inspection_media_disks)
+}
+
 inspection_media_usb_addresses() {
     local disk node bus device
     for disk in "$@"; do
@@ -155,37 +172,81 @@ raid() {
         write_result "$id" not_collected 'StorCLI를 찾을 수 없습니다. RAID 장착 여부를 확인하세요.'
     fi
 }
-pci_link_attribute() {
-    local path=$1 value
-    if [[ -r $path ]] && IFS= read -r value 2>/dev/null < "$path" && [[ -n $value ]]; then
-        printf '%s' "$value"
-    else
-        printf '%s' '-'
-    fi
-}
-
-pcie_switch_view() {
-    local address device port found=0
-    while IFS=$'\t' read -r address device; do
-        if [[ ! $address =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]; then continue; fi
-        if (( ! found )); then
-            printf 'PCI 주소 | 현재 링크 속도 | 최대 링크 속도 | 현재 폭 | 최대 폭 | 장치 이름\n'
-            found=1
-        fi
-        if [[ ${device,,} == *'[10b5:'* && ${device,,} != *pex* ]]; then
-            device="PLX/Broadcom PEX · $device"
-        fi
-        port="/sys/bus/pci/devices/$address"
-        printf '%s | %s | %s | %s | %s | %s\n' "$address" \
-            "$(pci_link_attribute "$port/current_link_speed")" "$(pci_link_attribute "$port/max_link_speed")" \
-            "$(pci_link_attribute "$port/current_link_width")" "$(pci_link_attribute "$port/max_link_width")" "$device"
-    done < <(pci_other_view | awk -F ' [|] ' '$1=="PCIe 스위치" {print $2 "\t" $3}')
+pcie_device_view() {
+    LC_ALL=C awk -v shown_addresses="$1" -v excluded_media="${2:-}" '
+        function use_link(line, current,    speed,width) {
+            if (match(line,/Speed [^,]+/)) speed=substr(line,RSTART+6,RLENGTH-6)
+            if (match(line,/Width x[0-9]+/)) width=substr(line,RSTART+6,RLENGTH-6)
+            if (current) {live_speed=speed; live_width=width}
+            else {max_speed=speed; max_width=width}
+        }
+        function read_link(attribute,    path,value) {
+            if (address !~ /^[[:xdigit:]]+:[[:xdigit:]]+:[[:xdigit:]]+[.][0-7]$/) return ""
+            path="/sys/bus/pci/devices/" address "/" attribute
+            if ((getline value < path)<1) value=""
+            close(path)
+            return value
+        }
+        function emit(    label,identity,port) {
+            if (!address || (address in omitted) || class=="0600" || kind=="root") return
+            identity=tolower(device)
+            port=(kind=="switch" || (class=="0604" &&
+                identity ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[[:space:]]*[0-9]+/))
+            if (!kind && (port || class!="0604") && denied) {
+                if (!live_speed) live_speed=read_link("current_link_speed")
+                if (!max_speed) max_speed=read_link("max_link_speed")
+                if (!live_width) live_width=read_link("current_link_width")
+                if (!max_width) max_width=read_link("max_link_width")
+                if (live_width ~ /^[0-9]+$/) live_width="x" live_width
+                if (max_width ~ /^[0-9]+$/) max_width="x" max_width
+            }
+            if (!port && kind!="endpoint" && kind!="bridge" && !max_speed && !live_speed) return
+            label=device_class
+            if (port) {
+                label="PCIe 스위치"
+                if (identity ~ /\[10b5:/ && identity !~ /pex/) device="PLX/Broadcom PEX · " device
+            } else if (class=="0104") label="RAID"
+            else if (class=="0207" || (class ~ /^02/ && identity ~ /infiniband/)) label="InfiniBand"
+            else if (class=="0108") label="NVMe"
+            else if (class=="0200") label="NIC"
+            else if (class=="0c03") label="USB 컨트롤러"
+            else if (class ~ /^(0300|0302|0380|1200)$/ && identity ~ /\[10de:/) label="NVIDIA GPU"
+            if (!rows++) print "분류 | PCI 주소 | 현재 링크 속도 | 최대 링크 속도 | 현재 폭 | 최대 폭 | 장치 이름"
+            printf "%s | %s | %s | %s | %s | %s | %s\n",label,address,
+                (live_speed ? live_speed : "-"),(max_speed ? max_speed : "-"),
+                (live_width ? live_width : "-"),(max_width ? max_width : "-"),device
+        }
+        BEGIN {
+            n=split(shown_addresses "\n" excluded_media,ids,"\n")
+            for (i=1;i<=n;i++) if (ids[i]!="") omitted[tolower(ids[i])]=1
+        }
+        /^[^[:space:]]/ {
+            emit()
+            address=class=device_class=device=kind=live_speed=max_speed=live_width=max_width=""
+            denied=0
+            if (match($0,/\[[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\]:[[:space:]]*/)) {
+                address=tolower($1)
+                class=tolower(substr($0,RSTART+1,4))
+                device_class=substr($0,length($1)+2,RSTART-length($1)-3)
+                device=substr($0,RSTART+RLENGTH)
+            }
+        }
+        /^[[:space:]]+Capabilities:.*access denied/ {denied=1}
+        /^[[:space:]]+Capabilities:.*Express / {
+            if ($0 ~ /Root Port|Root Complex/) kind="root"
+            else if ($0 ~ /Upstream Port|Downstream Port/) kind="switch"
+            else if ($0 ~ /Endpoint/) kind="endpoint"
+            else if ($0 ~ /Bridge/) kind="bridge"
+        }
+        /^[[:space:]]+LnkCap:/ {use_link($0,0)}
+        /^[[:space:]]+LnkSta:/ {use_link($0,1)}
+        END {emit()}'
 }
 
 pcie() {
-    local phase=$1 raw=raw/12_pcie.log inventory="$run_dir/raw/10_other_pci.log"
+    local phase=$1 raw=raw/12_pcie.log inventory="$run_dir/raw/12_pcie-inventory.log"
     local gpu_output="$run_dir/raw/.pcie-gpu.stdout" gpu_error="$run_dir/raw/.pcie-gpu.stderr"
-    local body="측정 구간: $phase" gpu_table gpu_inventory switches status=collected rc=0
+    local body="측정 구간: $phase" gpu_table gpu_addresses= devices status=collected rc=0
     printf '\n[12_pcie] PCIe 연결 상태 · %s\n' "$phase" >&2
     : > "$run_dir/$raw"
     if has_accelerator nvidia; then
@@ -195,6 +256,7 @@ pcie() {
         cat -- "$gpu_output" "$gpu_error" >> "$run_dir/$raw"
         if (( rc == 0 )) && gpu_table=$(pcie_gpu_view < "$gpu_output"); then
             body+=$'\n\nNVIDIA GPU\n'"$gpu_table"
+            gpu_addresses=$(awk -F ' [|] ' '$1 ~ /^[0-9]+$/ {print $2}' <<< "$gpu_table")
         elif (( rc )); then
             status=error
             body+=$'\n\n'"NVIDIA GPU 링크 수집 실패 · 종료 코드 $rc"
@@ -205,41 +267,19 @@ pcie() {
         rm -f -- "$gpu_output" "$gpu_error"
     fi
 
-    if [[ ! -s $inventory ]] || ! jq -e '.items["10_other_pci"].status=="collected"' "$manifest" >/dev/null; then
-        inventory="$run_dir/raw/12_pcie-inventory.log"
-        if ! run_command 30 "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" lspci -Dnn; then
-            : > "$inventory"
-            cat "$run_dir/raw/12_pcie-inventory.stderr" >> "$run_dir/$raw"
-        fi
-    fi
-    if [[ -s $inventory ]]; then
-        if ! has_accelerator nvidia; then
-            cat "$inventory" >> "$run_dir/$raw"
-        elif [[ $status == error ]]; then
-            gpu_inventory=$(awk '
-                $0 ~ /\[10de:[[:xdigit:]]+\]/ &&
-                match($0,/\[(0300|0302|0380|1200)\]:[[:space:]]*/) {
-                    if (!rows++) print "PCI 주소 | 장치 이름"
-                    print $1 " | " substr($0,RSTART+RLENGTH)
-                }' "$inventory")
-            if [[ -n $gpu_inventory ]]; then
-                body+=$'\n\nNVIDIA GPU (PCI 장치 정보)\n'"$gpu_inventory"
-                printf '\n%s\n' "$gpu_inventory" >> "$run_dir/$raw"
-            fi
-        fi
-        switches=$(pcie_switch_view < "$inventory")
-        if [[ -n $switches ]]; then
-            body+=$'\n\nPCIe 스위치\n'"$switches"
-            printf '\n%s\n' "$switches" >> "$run_dir/$raw"
-        elif has_accelerator nvidia; then
-            body+=$'\n\nPCIe 스위치 감지 안 됨'
+    if run_command 30 "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" lspci -Dnnvv &&
+        [[ -s $inventory ]]; then
+        devices=$(pcie_device_view "$gpu_addresses" "$(inspection_media_pcie_addresses)" < "$inventory")
+        if [[ -n $devices ]]; then
+            body+=$'\n\n기타 PCIe 장치\n'"$devices"
+            printf '\n%s\n' "$devices" >> "$run_dir/$raw"
         else
-            # Preserve the PCI inventory view on hosts with other accelerators and no switch.
-            body+=$'\n\n'"$(cat "$inventory")"
+            body+=$'\n\n확인된 기타 PCIe 장치 없음'
         fi
     else
         status=error
-        body+=$'\n\nPCIe 스위치 목록을 읽을 수 없습니다.'
+        body+=$'\n\nPCIe 장치 목록을 읽을 수 없습니다.'
+        cat "$run_dir/raw/12_pcie-inventory.stderr" >> "$run_dir/$raw"
     fi
     printf '%s\n' "$body" | format_report_log | align_report_tables >&2
     write_result 12_pcie "$status" "$body" "$raw"

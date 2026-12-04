@@ -18,6 +18,40 @@ cat > "$base/bin/lspci" <<'EOF'
 #!/bin/sh
 case "$1" in
     -Dn) printf '%s\n' "${MOCK_PCI-0000:01:00.0 0302: 10de:2684 (rev a1)}" ;;
+    -Dnnvv) cat <<'PCI'
+0000:00:00.0 3D controller [0302]: Mock NVIDIA GPU [10de:2684]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+		LnkCap: Port #0, Speed 32GT/s, Width x16
+		LnkSta: Speed 32GT/s, Width x16
+
+0000:00:01.0 PCI bridge [0604]: Mock Root Port [8086:0002]
+	Capabilities: [60] Express (v2) Root Port, MSI 00
+		LnkCap: Port #0, Speed 32GT/s, Width x16
+		LnkSta: Speed 32GT/s, Width x16
+
+0000:02:00.0 PCI bridge [0604]: Broadcom / LSI PEX 88096 [10b5:8800]
+	Capabilities: [60] Express (v2) Upstream Port, MSI 00
+		LnkCap: Port #0, Speed 32GT/s, Width x16
+		LnkSta: Speed 16GT/s, Width x16
+
+0000:03:00.0 RAID bus controller [0104]: Mock MegaRAID [1000:0010]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+		LnkCap: Port #0, Speed 16GT/s, Width x8
+		LnkSta: Speed 16GT/s, Width x8
+
+0000:04:00.0 InfiniBand [0207]: Mock InfiniBand Adapter [15b3:1021]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+0000:05:00.0 Unassigned class [ff00]: Mock Custom PCIe Endpoint [abcd:0001]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+0000:06:00.0 Non-Volatile memory controller [0108]: Mock NVMe SSD [abcd:0002]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+		LnkCap: Port #0, Speed 16GT/s, Width x4
+		LnkSta: Speed 16GT/s, Width x4
+
+PCI
+        ;;
     -Dnn) printf '%s\n' \
         '0000:01:00.0 3D controller [0302]: NVIDIA [10de:2684]' \
         '0000:02:00.0 PCI bridge [0604]: Broadcom / LSI PEX 88096 [10b5:8800] (rev b0)' ;;
@@ -384,7 +418,12 @@ test "$(grep -c 'Mock NVIDIA GPU' "$run_dir/08_gpu.log")" -eq 8
 grep -q 'Driver Version: 580.196.07' "$run_dir/08_gpu.log"
 grep -q 'Burn-In 실행 중' "$run_dir/12_pcie.log"
 grep -Eq '^0 +\| 0000:00:00.0 .*\| Mock NVIDIA GPU$' "$run_dir/12_pcie.log"
-grep -Eq '^0000:02:00.0 .*\| Broadcom / LSI PEX 88096' "$run_dir/12_pcie.log"
+grep -Eq '^PCIe 스위치 +\| 0000:02:00.0 .*\| Broadcom / LSI PEX 88096' "$run_dir/12_pcie.log"
+grep -Eq '^RAID +\| 0000:03:00.0 .*\| Mock MegaRAID' "$run_dir/12_pcie.log"
+grep -Eq '^InfiniBand +\| 0000:04:00.0 .*\| Mock InfiniBand Adapter' "$run_dir/12_pcie.log"
+grep -q 'Mock Custom PCIe Endpoint' "$run_dir/12_pcie.log"
+grep -Eq '^NVMe +\| 0000:06:00.0 .*[|] Mock NVMe SSD' "$run_dir/12_pcie.log"
+if grep -q 'Mock Root Port' "$run_dir/12_pcie.log"; then exit 1; fi
 grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
 grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"
