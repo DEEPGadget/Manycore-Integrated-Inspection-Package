@@ -50,6 +50,15 @@ case "$1" in
 		LnkCap: Port #0, Speed 16GT/s, Width x4
 		LnkSta: Speed 16GT/s, Width x4
 
+0000:07:00.0 Processing accelerators [1200]: Mock Furiosa NPU [1ed2:0001]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+0000:08:00.0 VGA compatible controller [0300]: ASPEED Graphics Family [1a03:2000]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+0000:09:00.0 Ethernet controller [0200]: Mock Onboard Ethernet [8086:0009]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
 PCI
         ;;
     -Dnn) printf '%s\n' \
@@ -879,6 +888,11 @@ auto="$base/auto-ssd/inspection_AUTO-SSD/hardware"
 jq -e '.inspection_type=="hardware" and .os_context=="test-ssd" and .burning=="off"
     and .items["25_burnin"].status=="not_collected" and .items["28_nccl"].status=="not_collected"' "$auto/manifest.json"
 test ! -e "$auto/../raw/setup.log"
+auto_archive=$(dirname "$(realpath "$auto")")
+for label in 'Mock NVIDIA GPU' 'Mock NVMe SSD' 'Mock Furiosa NPU' 'Mock MegaRAID' 'Mock InfiniBand Adapter' 'Broadcom / LSI PEX 88096'; do
+    grep -Fq "$label" "$auto_archive/10_other_pci.log"
+done
+if grep -Eq 'Mock Root Port|Mock Onboard Ethernet|ASPEED Graphics Family|Mock Custom PCIe Endpoint' "$auto_archive/10_other_pci.log"; then exit 1; fi
 
 for profile in npu-only mixed; do
     : > "$DRIVER_TRACE"
