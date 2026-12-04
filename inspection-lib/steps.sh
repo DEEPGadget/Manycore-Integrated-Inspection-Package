@@ -50,10 +50,11 @@ run_independent_step() {
         ensure_manycore_dir "$output" || return
     fi
     lock_results "$output" || return
-    run_dir=$(result_directory)
+    case_dir=$(result_directory)
+    run_dir=$(software_result_directory "$case_dir")
     manifest="$run_dir/manifest.json"
-    if [[ -e $run_dir || -L $run_dir ]]; then
-        check_root_path "$run_dir" && check_root_path "$manifest" ||
+    if [[ -e $case_dir || -L $case_dir ]]; then
+        check_root_path "$case_dir" && check_root_path "$run_dir" && check_root_path "$manifest" ||
             die '관리자가 생성한 기존 검수 결과 폴더만 이어서 작업할 수 있습니다.'
         jq -e --arg serial "$serial" '.schema_version==1 and .serial==$serial' "$manifest" >/dev/null ||
             die '지정한 S/N이 기존 검수와 일치하지 않습니다.'

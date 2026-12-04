@@ -227,9 +227,12 @@ resume() {
     local requested=$1 checkpoint
     manifest=$(realpath -e -- "$requested") || die '검수 결과 목록을 찾을 수 없습니다.'
     run_dir=${manifest%/*}
-    lock_results "${run_dir%/*}" || exit 2
+    case_dir=$run_dir
+    if [[ ${run_dir##*/} == software ]]; then case_dir=${run_dir%/*}; fi
+    lock_results "${case_dir%/*}" || exit 2
     checkpoint="$run_dir/.resume.json"
-    check_root_path "$run_dir" && check_root_path "$manifest" && check_root_path "$checkpoint" ||
+    check_root_path "$case_dir" && check_root_path "$run_dir" &&
+        check_root_path "$manifest" && check_root_path "$checkpoint" ||
         die '관리자 소유의 검수 실행 파일을 지정하세요.'
     exec {run_lock}< "$run_dir"
     flock -xn "$run_lock" || die '이 검수 실행은 이미 진행 중입니다.'
@@ -350,7 +353,7 @@ if [[ $mode == step ]]; then
     exit
 fi
 if [[ $mode == start ]]; then
-    saved_manifest="$(result_directory)/manifest.json"
+    saved_manifest="$(software_result_directory "$(result_directory)")/manifest.json"
     if [[ -f $saved_manifest ]] &&
         jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null; then
         printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2

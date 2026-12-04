@@ -208,35 +208,37 @@ export_inspection_data() (
 # File layout read by the existing hardware inspection client.
 write_functest_files() (
     local data=$1 destination=$2 spec key file
-    stage=$(as_manycore_operator mktemp -d -- "${destination%/*}/.functest-export.XXXXXXXX") || return
+    stage=$(mktemp -d -- "${destination%/*}/.hardware.XXXXXXXX") || return
     trap 'rm -rf -- "$stage"' EXIT
     jq -e '(.serials_csv | type=="string" and length>0) and (.inspect_log | type=="string" and length>0)' \
         "$data" >/dev/null || return
-    as_manycore_operator mkdir -p -- "$stage/hw" "$stage/gpu" || return
+    mkdir -m 750 -- "$stage/hw" "$stage/gpu" || return
     for spec in serials_csv:hw/serials.csv inspect_log:hw/inspect.log gpu_detail_csv:gpu/gpu_list.csv \
         nvlink_topo:gpu/topo.txt nvlink_status:gpu/nvlink_status.txt; do
         key=${spec%%:*}; file=${spec#*:}
-        jq -j --arg key "$key" '.[$key] // ""' "$data" |
-            as_manycore_operator tee -- "$stage/$file" >/dev/null || return
+        jq -j --arg key "$key" '.[$key] // ""' "$data" > "$stage/$file" || return
     done
     if jq -e '.sensor_csv!="" or .burn_log!=""' "$data" >/dev/null; then
-        as_manycore_operator mkdir -- "$stage/burnin_result" || return
-        jq -j '.sensor_csv' "$data" | as_manycore_operator tee -- "$stage/burnin_result/GPU_CPU_samples.csv" >/dev/null || return
-        jq -j '.burn_log' "$data" | as_manycore_operator tee -- "$stage/burnin_result/gadget_burn.log" >/dev/null || return
+        mkdir -m 750 -- "$stage/burnin_result" || return
+        jq -j '.sensor_csv' "$data" > "$stage/burnin_result/GPU_CPU_samples.csv" || return
+        jq -j '.burn_log' "$data" > "$stage/burnin_result/gadget_burn.log" || return
     fi
-    as_manycore_operator mv -nT -- "$stage" "$destination" || return
-    [[ ! -e $stage ]]
+    chmod 2750 -- "$stage" || return
+    mv -nT -- "$stage" "$destination" || return
+    [[ ! -e $stage ]] || return 1
+    if [[ -n ${manycore_operator:-} ]]; then
+        find -P "$destination" -type f -exec chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' +
+    fi
 )
 
 publish_inspection_outputs() {
-    local stamp hw_dir
-    stamp=$(date '+%Y%m%d_%H%M%S_%N') || return
-    hw_dir="$script_dir/functest_$stamp"
+    local hw_dir="$case_dir/hardware" sw_directory=software
+    if [[ $run_dir == "$case_dir" ]]; then sw_directory=.; fi
     export_inspection_data ready_for_review || return
     write_functest_files "$run_dir/inspection-data.json" "$hw_dir" || return
-    update_manifest --arg hw "${hw_dir##*/}" '
-        .outputs = {hw: {base:"checkout", directory:$hw},
-                    sw: {base:"result", directory:"."},
+    update_manifest --arg sw "$sw_directory" '
+        .outputs = {hw: {base:"case", directory:"hardware"},
+                    sw: {base:"case", directory:$sw},
                     data:"inspection-data.json"}' || return
     printf 'HW 검수 자료 %s\nSW 검수 자료 %s\n' "$hw_dir" "$run_dir" >&2
 }

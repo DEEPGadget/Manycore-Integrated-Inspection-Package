@@ -320,14 +320,14 @@ failure=0
 setup "$base/install-failed" "$base/setup-failed" || failure=$?
 test "$failure" -eq 2
 test ! -e "$base/bin/reboot-calls"
-jq -e '.stage=="blocked" and .items["05_cpu"].status=="pending"' "$base/install-failed"/inspection_*/manifest.json
-grep -q '19' "$base/install-failed"/inspection_*/00_prepare.log
+jq -e '.stage=="blocked" and .items["05_cpu"].status=="pending"' "$base/install-failed"/inspection_*/software/manifest.json
+grep -q '19' "$base/install-failed"/inspection_*/software/00_prepare.log
 
 failure=0
 MOCK_NO_NCCL=1 setup "$base/install-no-nccl" "$base/setup-no-nccl" || failure=$?
 test "$failure" -eq 2
 test ! -e "$base/bin/reboot-calls"
-grep -q 'CUDA 13.0' "$base/install-no-nccl"/inspection_*/raw/setup-nccl.log
+grep -q 'CUDA 13.0' "$base/install-no-nccl"/inspection_*/software/raw/setup-nccl.log
 
 wait_status=0
 setup "$base/install ok" "$base/setup-ok" || wait_status=$?
@@ -335,8 +335,9 @@ test "$wait_status" -eq 3
 test ! -e "$base/bin/reboot-calls"
 manifest=$(find "$base/install ok" -name manifest.json)
 run_dir=$(dirname "$manifest")
-test "$(basename "$run_dir")" = inspection_MOCK8
-unit="/etc/systemd/system/manycore-$(basename "$run_dir").service"
+test "$(basename "$run_dir")" = software
+test "$(basename "${run_dir%/*}")" = inspection_MOCK8
+unit="/etc/systemd/system/manycore-$(basename "${run_dir%/*}").service"
 test ! -e "$unit"
 test ! -e "$base/bin/service-calls"
 wait_status=0
@@ -398,7 +399,7 @@ test -z "$(ls -A "$base/scratch")"
 
 CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --burning gpu-only --gpus 1 \
     --burn-seconds 3 --idle-seconds 0 --serial NATIVE-GPU --output "$base/native-tests" --setup-workdir "$base/setup-ok"
-native="$base/native-tests/inspection_NATIVE-GPU"
+native="$base/native-tests/inspection_NATIVE-GPU/software"
 jq -e '.steps.tests.status=="completed" and .items["25_burnin"].status=="collected"' "$native/manifest.json"
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$native/25_burnin.log"
 test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
@@ -418,10 +419,10 @@ for dir in basic blocked; do
     verify_files "$manifest"
     jq -e '.items["08_gpu"].status=="error" and .items["25_burnin"].status=="not_collected"' "$manifest"
 done
-jq -e '.stage=="ready_for_review"' "$base/basic"/inspection_*/manifest.json
-jq -e '.stage=="blocked"' "$base/blocked"/inspection_*/manifest.json
+jq -e '.stage=="ready_for_review"' "$base/basic"/inspection_*/software/manifest.json
+jq -e '.stage=="blocked"' "$base/blocked"/inspection_*/software/manifest.json
 jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename)==["installed-packages.tsv","var-log.tar.gz"])' \
-    "$base/basic"/inspection_*/manifest.json
+    "$base/basic"/inspection_*/software/manifest.json
 
 mkdir -p "$base/invalid-bundle/projects/deepgadget-log-grabber"
 cat > "$base/invalid-bundle/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh" <<'EOF'
@@ -431,7 +432,7 @@ EOF
 bash /work/run-inspection.sh collect --case-id invalid-bundle --serial SIM --os-context test \
     --output "$base/invalid-result" --setup-workdir "$base/invalid-bundle"
 jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename)==["installed-packages.tsv","var-log.tar.gz"])' \
-    "$base/invalid-result"/inspection_*/manifest.json
+    "$base/invalid-result"/inspection_*/software/manifest.json
 
 mv "$base/nvidia-smi.saved" "$base/bin/nvidia-smi"
 mkdir "$base/no-args"
@@ -504,15 +505,15 @@ bash /work/run-inspection.sh --sn DEMO-SN-001 --output "$base/cuda-only" --scrat
     --setup "$base/bin/setup-inspection.sh" --setup-workdir "$base/setup-ok" \
     --cuda 13.0 --gpus 1,3 --no-reboot || wait_status=$?
 test "$wait_status" -eq 3
-jq -e '.serial=="DEMO-SN-001"' "$base/cuda-only/inspection_DEMO-SN-001/manifest.json"
+jq -e '.serial=="DEMO-SN-001"' "$base/cuda-only/inspection_DEMO-SN-001/software/manifest.json"
 jq -e '. as $args | index("--gpus") as $i | $args[$i+1]=="1,3"' \
-    "$base/cuda-only/inspection_DEMO-SN-001/.resume.json"
+    "$base/cuda-only/inspection_DEMO-SN-001/software/.resume.json"
 
 bash /work/run-inspection.sh collect --case-id first --sn DG-01 --os-context test --output "$base/repeat"
 touch "$base/repeat/inspection_DG-01/old-result"
 mkdir "$base/repeat/inspection_other"
 bash /work/run-inspection.sh collect --case-id second --sn DG-01 --os-context test --output "$base/repeat"
-jq -e '.case_id=="second" and .serial=="DG-01"' "$base/repeat/inspection_DG-01/manifest.json"
+jq -e '.case_id=="second" and .serial=="DG-01"' "$base/repeat/inspection_DG-01/software/manifest.json"
 test ! -e "$base/repeat/inspection_DG-01/old-result"
 test -d "$base/repeat/inspection_other"
 test -z "$(find "$base/repeat" -maxdepth 1 -name 'inspection_DG-01_*' -print)"
@@ -531,7 +532,7 @@ for type in ADD RMA; do
     MOCK_DIMM_ABSENT=$dimm_absent bash /work/run-inspection.sh collect --case-id "$type" --sn "$type" --os-context test \
         --output "$base/profiles" --inspection-type "$type" --run-tests \
         --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
-    profile="$base/profiles/inspection_$type"
+    profile="$base/profiles/inspection_$type/software"
     grep -q '^burn 3 5' "$MOCK_LOAD_TRACE"
     test "$(wc -l < "$MOCK_LOAD_TRACE")" -eq 1
     grep -Fq '동시 부하: CPU + RAM + GPU' "$profile/25_burnin.log"
@@ -540,16 +541,16 @@ for type in ADD RMA; do
     test -s "$profile/burnin/temperatures.csv"
     jq -e '.items["25_burnin"].status=="collected" and .items["27_disk_test"].status=="not_collected"' "$profile/manifest.json"
 done
-grep -Fq '미수집 · 읽을 수 있는 DIMM 온도 센서 없음' "$base/profiles/inspection_RMA/25_burnin.log"
+grep -Fq '미수집 · 읽을 수 있는 DIMM 온도 센서 없음' "$base/profiles/inspection_RMA/software/25_burnin.log"
 : > "$MOCK_LOAD_TRACE"
 bash /work/run-inspection.sh collect --case-id off --sn off --os-context test \
     --output "$base/profiles" --inspection-type RMA --burning off --run-tests \
     --nccl "$base/bin/nccl"
 test ! -s "$MOCK_LOAD_TRACE"
-test ! -d "$base/profiles/inspection_off/burnin"
+test ! -d "$base/profiles/inspection_off/software/burnin"
 jq -e '.burning=="off" and .items["25_burnin"].status=="not_collected"
     and .items["27_disk_test"].status=="not_collected" and .items["28_nccl"].status=="collected"' \
-    "$base/profiles/inspection_off/manifest.json"
+    "$base/profiles/inspection_off/software/manifest.json"
 unset MOCK_LOAD_TRACE
 
 export MOCK_BURN_MASK_TRACE="$base/gpu-mask" MOCK_RAM_TRACE="$base/ram-args"
@@ -560,10 +561,10 @@ for target in all 1,3; do
         --os-context test --output "$base/gpu-targets" --inspection-type ADD --run-tests \
         --gpus "$target" --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
     if [ "$target" = all ]; then
-        profile="$base/gpu-targets/inspection_all"
+        profile="$base/gpu-targets/inspection_all/software"
         test "$(cat "$MOCK_BURN_MASK_TRACE")" = unset
     else
-        profile="$base/gpu-targets/inspection_1_3"
+        profile="$base/gpu-targets/inspection_1_3/software"
         test "$(cat "$MOCK_BURN_MASK_TRACE")" = GPU-00000000-0000-0000-0000-000000000001,GPU-00000000-0000-0000-0000-000000000003
     fi
     grep -Fxq "GPU 버닝 대상: $target" "$profile/25_burnin.log"
@@ -585,7 +586,7 @@ MOCK_GPU_COUNT=1 bash /work/run-inspection.sh collect --case-id single --sn sing
     --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
 test "$(grep -c -- '--vm-bytes 64M --vm-keep --timeout 3s' "$MOCK_RAM_TRACE")" -eq 1
 jq -e '.items["25_burnin"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
-    "$base/gpu-targets/inspection_single/manifest.json"
+    "$base/gpu-targets/inspection_single/software/manifest.json"
 unset MOCK_BURN_MASK_TRACE MOCK_RAM_TRACE
 
 mkdir "$base/version-bin"
@@ -740,10 +741,10 @@ bash /work/run-inspection.sh collect --case-id npu --sn npu --os-context test --
     --inspection-type ADD --run-tests --memory-mib 64 --burn-seconds 1
 jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].status=="collected"
     and .items["26_memory_test"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
-    "$base/npu/inspection_npu/manifest.json"
-grep -q 'Tenstorrent board' "$base/npu/inspection_npu/08_gpu.log"
-grep -q 'Furiosa board' "$base/npu/inspection_npu/08_gpu.log"
-grep -q 'MOCK-RNGD-SN' "$base/npu/inspection_npu/08_gpu.log"
+    "$base/npu/inspection_npu/software/manifest.json"
+grep -q 'Tenstorrent board' "$base/npu/inspection_npu/software/08_gpu.log"
+grep -q 'Furiosa board' "$base/npu/inspection_npu/software/08_gpu.log"
+grep -q 'MOCK-RNGD-SN' "$base/npu/inspection_npu/software/08_gpu.log"
 
 # Exercise the whole entry point against the real setup orchestrator and NPU installers.
 export PATH="$base/driver-bin:$PATH"
@@ -794,7 +795,7 @@ for profile in npu-only mixed; do
     bash /work/run-inspection.sh "${invocation[@]}" || code=$?
     test "$code" -eq 3
     unset MOCK_INSPECTION_HOST
-    dir="$base/end-to-end/inspection_$profile"
+    dir="$base/end-to-end/inspection_$profile/software"
     manifest="$dir/manifest.json"
     test ! -e "/etc/systemd/system/manycore-inspection_$profile.service"
     grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi' "$DRIVER_TRACE"

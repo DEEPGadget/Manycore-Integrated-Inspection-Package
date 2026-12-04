@@ -13,9 +13,9 @@ inspection_status() {
     done
     if [[ -n $sn ]]; then
         sn=${sn//[^a-zA-Z0-9._-]/_}
-        file="$status_output/inspection_${sn:0:80}/manifest.json"
+        file="$(software_result_directory "$status_output/inspection_${sn:0:80}")/manifest.json"
     else
-        file=$(find "$status_output" -maxdepth 2 -type f -name manifest.json -printf '%T@ %p\n' 2>/dev/null |
+        file=$(find "$status_output" -maxdepth 3 -type f -name manifest.json -printf '%T@ %p\n' 2>/dev/null |
             sort -n | tail -n 1 | cut -d' ' -f2-) || :
     fi
     [[ -n $file && -r $file ]] || die "조회할 수 있는 검수 결과가 없습니다. $status_output"

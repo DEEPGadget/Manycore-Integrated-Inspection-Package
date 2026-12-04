@@ -33,9 +33,10 @@ lock_results() {
 }
 
 replace_previous_result() {
-    local old=$1 previous="$1/manifest.json" retired
+    local old=$1 previous retired
     [[ ! -e $old && ! -L $old ]] && return 0
-    if [[ -L $old || ! -d $old || ! -f $previous || -L $previous ]] ||
+    previous="$(software_result_directory "$old")/manifest.json"
+    if [[ -L $old || ! -d $old || -L ${previous%/*} || ! -f $previous || -L $previous ]] ||
         mountpoint -q -- "$old" ||
         ! jq -e --arg sn "$serial" '.schema_version == 1 and .serial == $sn' "$previous" >/dev/null; then
         printf '같은 S/N의 기존 검수 폴더인지 확인할 수 없습니다. %s\n' "$old" >&2
@@ -63,6 +64,15 @@ result_directory() {
     printf '%s/inspection_%s\n' "$output" "${folder_serial:0:80}"
 }
 
+software_result_directory() {
+    local directory=$1
+    if [[ ! -e $directory/software && ! -L $directory/software && -f $directory/manifest.json ]]; then
+        printf '%s\n' "$directory"
+    else
+        printf '%s/software\n' "$directory"
+    fi
+}
+
 init_results() {
     if [[ ! -d $output ]]; then
         if [[ $output == "$manycore_result_dir" ]]; then
@@ -73,12 +83,13 @@ init_results() {
         fi
     fi
     if [[ -z ${result_lock:-} ]]; then lock_results "$output" || return; fi
-    run_dir=$(result_directory)
-    replace_previous_result "$run_dir" || return
-    mkdir -m 700 -- "$run_dir" || return
+    case_dir=$(result_directory)
+    replace_previous_result "$case_dir" || return
+    run_dir="$case_dir/software"
+    mkdir -m 700 -- "$case_dir" "$run_dir" || return
     if [[ -n $result_group ]]; then
-        chgrp -- "$result_group" "$run_dir"
-        chmod 2750 -- "$run_dir"
+        chgrp -- "$result_group" "$case_dir" "$run_dir"
+        chmod 2750 -- "$case_dir" "$run_dir"
     fi
     mkdir -- "$run_dir/raw"
     manifest="$run_dir/manifest.json"

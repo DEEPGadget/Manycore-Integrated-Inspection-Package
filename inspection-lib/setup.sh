@@ -20,7 +20,10 @@ save_options() {
         "${flags[@]}" > "$run_dir/.resume.json"
     chmod 600 -- "$run_dir/.resume.json"
 }
-service_name() { printf 'manycore-%s.service\n' "${run_dir##*/}"; }
+service_name() {
+    local directory=${case_dir:-$run_dir}
+    printf 'manycore-%s.service\n' "${directory##*/}"
+}
 disarm_resume() {
     local name unit
     name=$(service_name)
@@ -36,7 +39,8 @@ allocate_inspection_build_dir() {
     ensure_manycore_dir "$manycore_storage_root" || return
     ensure_manycore_dir "$manycore_build_dir" || return
     ensure_manycore_dir "$manycore_build_dir/inspections" || return
-    inspection_build_dir=$(mktemp -d -- "$manycore_build_dir/inspections/${run_dir##*/}.XXXXXXXX") || return
+    local directory=${case_dir:-$run_dir}
+    inspection_build_dir=$(mktemp -d -- "$manycore_build_dir/inspections/${directory##*/}.XXXXXXXX") || return
     if [[ -n $result_group ]]; then
         chgrp -- "$result_group" "$inspection_build_dir" && chmod 2750 -- "$inspection_build_dir" || return
     fi
