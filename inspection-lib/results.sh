@@ -1,5 +1,7 @@
 
 # Result files and process management.
+source "$(dirname -- "${BASH_SOURCE[0]}")/text-log.sh"
+
 declare -A titles=(
     [00_prepare]="실행 준비" [01_location]="장소" [02_room_temp]="실내온도"
     [03_boot_logo]="BIOS Boot Logo" [04_display]="화면 출력"
@@ -112,20 +114,6 @@ announce() { jq -cn --arg manifest "$manifest" '{manifest:$manifest}'; }
 stage() {
     update_manifest --arg stage "$1" '.stage = $stage'
     printf '[%s]\n' "$1" >&2
-}
-
-format_report_log() {
-    LC_ALL=C awk '
-        {
-            gsub(/\033\[[0-?]*[ -/]*[@-~]/, "")
-            gsub(/\033\][^\007\033]*(\007|\033\\)/, "")
-            sub(/\r+$/, "")
-            sub(/^\r+/, "")
-            gsub(/\r+/, "\n")
-            gsub(/[\001-\010\013\014\016-\037\177]/, "")
-            print
-            fflush()
-        }'
 }
 
 write_result() {

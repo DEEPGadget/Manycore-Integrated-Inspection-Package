@@ -1,5 +1,17 @@
-# Log each executable script without changing either of its output streams.
+# Keep redirected stdout available to callers and render terminal output as plain lines.
 source "$(dirname -- "${BASH_SOURCE[0]}")/storage.sh"
+source "$(dirname -- "${BASH_SOURCE[0]}")/text-log.sh"
+
+log_redirected_stdout() {
+    local log_file=$1 mirror_fd mirror_pid rc=0
+    exec {mirror_fd}> >(cat)
+    mirror_pid=$!
+    tee --output-error=warn -- "/dev/fd/$mirror_fd" |
+        format_report_log | as_manycore_operator tee -a -- "$log_file" >/dev/null || rc=$?
+    exec {mirror_fd}>&-
+    wait "$mirror_pid" || return
+    return "$rc"
+}
 
 run_with_execution_log() {
     local script base log_dir log_file dir stamp
@@ -27,9 +39,13 @@ run_with_execution_log() {
     fi
     printf '[%s] START %s\n' "$(date --iso-8601=seconds)" "$base" | as_manycore_operator tee -a -- "$log_file" >/dev/null
     printf '실행 로그 파일 %s\n' "$log_file" >&2
-    exec {out_fd}> >(as_manycore_operator tee -a -- "$log_file")
+    if [[ -t 1 ]]; then
+        exec {out_fd}> >(format_report_log | as_manycore_operator tee -a -- "$log_file")
+    else
+        exec {out_fd}> >(log_redirected_stdout "$log_file")
+    fi
     out_pid=$!
-    exec {err_fd}> >(as_manycore_operator tee -a -- "$log_file" >&2)
+    exec {err_fd}> >(format_report_log | as_manycore_operator tee -a -- "$log_file" >&2)
     err_pid=$!
     MANYCORE_LOGGED_SCRIPT="$script" bash "$script" "$@" >&"$out_fd" 2>&"$err_fd" || rc=$?
     exec {out_fd}>&- {err_fd}>&-

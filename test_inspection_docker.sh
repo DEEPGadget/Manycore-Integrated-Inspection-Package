@@ -640,7 +640,7 @@ printf 'Bash workflow passed without Python\n'
 
 mkdir -p "$base/driver-setup" "$base/inspection-lib" "$base/driver-bin"
 cp /work/setup/{setup-inspection,install-tenstorrent,install-furiosa,npu-driver-apt,build-rngd-burn}.sh "$base/driver-setup/"
-cp /work/inspection-lib/{accelerators,execution-log,results,rngd-burn,storage}.sh "$base/inspection-lib/"
+cp /work/inspection-lib/{accelerators,execution-log,results,rngd-burn,storage,text-log}.sh "$base/inspection-lib/"
 cat > "$base/driver-setup/install-projects.sh" <<'EOF'
 #!/bin/sh
 set -eu
