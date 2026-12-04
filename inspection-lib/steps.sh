@@ -85,8 +85,10 @@ run_independent_step() {
             rngd_tool_dir=
             if [[ $nccl == "$manycore_build_dir/inspections/"* ]]; then nccl=; fi
             install_workflow
-            record_step_completion prepare completed
-            return 3 ;;
+            if (( setup_needs_reboot )); then
+                record_step_completion prepare completed
+                return 3
+            fi ;;
         baseline)
             save_options
             if ! record_accelerators; then

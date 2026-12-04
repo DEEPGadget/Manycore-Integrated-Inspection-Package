@@ -56,6 +56,21 @@ run_stage() {
     exit "$result"
 }
 
+kernel_modules_snapshot() {
+    local kernel module path
+    kernel=$(uname -r)
+    if [[ -d /lib/modules/$kernel/updates ]]; then
+        find "/lib/modules/$kernel/updates" -type f -name '*.ko*' -print0 |
+            LC_ALL=C sort -z | xargs -0r sha256sum
+    fi
+    for module in nvidia nvidia_uvm nvidia_modeset nvidia_drm tenstorrent furiosa_rngd furiosa_warboy furiosa; do
+        if path=$(modinfo -k "$kernel" -n "$module" 2>/dev/null) && [[ -f $path ]]; then
+            sha256sum -- "$path"
+        fi
+    done
+}
+
+modules_before=$(kernel_modules_snapshot)
 run_stage '[1/7] Applying automatic update settings' \
     bash "$script_dir/apply-system-settings.sh" updates </dev/null
 run_stage '[2/7] Installing common inspection packages' \
@@ -98,6 +113,32 @@ run_stage '[5/7] Installing the Gadgetini host collector' \
 run_stage '[6/7] Applying power and boot settings' \
     bash "$script_dir/apply-system-settings.sh" boot "$accelerators" </dev/null
 
+modules_after=$(kernel_modules_snapshot)
+reboot_reasons=()
+if [[ $modules_before != "$modules_after" ]]; then reboot_reasons+=('설치된 커널 모듈 변경'); fi
+read -r cmdline < /proc/cmdline
+if [[ " $cmdline " != *' iommu=pt '* || " $cmdline " != *' pcie_aspm=off '* ]]; then
+    reboot_reasons+=('실행 중인 커널에 GRUB 설정 미반영')
+fi
+if has_accelerator nvidia; then
+    installed_nvidia_version=$(modinfo -F version nvidia 2>/dev/null) || installed_nvidia_version=
+    loaded_nvidia_version=
+    if [[ -r /sys/module/nvidia/version ]]; then read -r loaded_nvidia_version < /sys/module/nvidia/version || :; fi
+    if [[ -z $loaded_nvidia_version || $loaded_nvidia_version != "$installed_nvidia_version" ]]; then
+        reboot_reasons+=('설치된 NVIDIA 모듈이 아직 실행 중이 아님')
+    fi
+fi
+
+if (( ! ${#reboot_reasons[@]} )); then
+    if has_accelerator nvidia; then
+        run_stage '[7/7] Applying NVIDIA runtime settings' systemctl start manycore-disable-gpu-acs.service nvidia-pm.service
+    fi
+    printf '[7/7] Setup complete. Reboot is not required.\nINSPECTION_REBOOT_REQUIRED=0\n' |
+        as_manycore_operator tee -a -- "$log_file"
+    exit 0
+fi
+printf '재부팅 필요 · %s\n' "${reboot_reasons[*]}" | as_manycore_operator tee -a -- "$log_file"
+printf 'INSPECTION_REBOOT_REQUIRED=1\n' | as_manycore_operator tee -a -- "$log_file"
 if (( reboot_after_setup )); then
     run_stage '[7/7] Rebooting after successful installation.' systemctl reboot
 else

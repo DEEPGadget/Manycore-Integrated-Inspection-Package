@@ -20,7 +20,7 @@ usage() {
   sudo bash run-inspection.sh resume /경로/manifest.json
 
 모드
-  start        설치 후 재부팅 대기. 재부팅 후 같은 명령으로 검수 재개 (기본 모드)
+  start        설치 후 검수 시작. 재부팅이 필요하면 같은 명령으로 재개 (기본 모드)
   initial      NVIDIA 초기검수. 옵션은 initial --help 참조
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
@@ -75,7 +75,7 @@ gpu_temp_limit=75
 idle_seconds=60
 gpu_only=0
 accelerators=
-run_tests=0 installed=0 skip_install=0
+run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
 burning=on inspection_type=new
 step_name=
 
@@ -345,7 +345,7 @@ trap stop_run INT TERM
 announce
 if [[ $mode == start ]] && (( ! skip_install )); then
     install_workflow
-    exit 3
+    if (( setup_needs_reboot )); then exit 3; fi
 fi
 if (( skip_install )); then printf '설치 생략 · 기존 시험 도구를 확인한 뒤 검수 시작\n' >&2; fi
 run_workflow

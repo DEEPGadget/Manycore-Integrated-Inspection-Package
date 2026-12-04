@@ -58,6 +58,8 @@ install_workflow() {
         stage blocked
         return 2
     fi
+    setup_needs_reboot=1
+    if grep -Fxq 'INSPECTION_REBOOT_REQUIRED=0' "$run_dir/raw/setup.log"; then setup_needs_reboot=0; fi
     if [[ -z $cuda ]]; then
         installed_cuda=$(sed -nE 's/^INSPECTION_CUDA_VERSION=([0-9]+\.[0-9]+)$/\1/p' "$run_dir/raw/setup.log" | tail -n 1)
         cuda=$installed_cuda
@@ -97,6 +99,12 @@ install_workflow() {
     fi
     installed=1
     save_options
+    if (( ! setup_needs_reboot )); then
+        update_manifest '.setup_boot_id = null'
+        write_result 00_prepare collected '설치 완료 · 재부팅 필요 없음' raw/setup.log
+        printf '설치 완료 · 재부팅 필요 없음\n' >&2
+        return 0
+    fi
     update_manifest --arg boot "$(boot_id)" '.setup_boot_id = $boot'
     write_result 00_prepare reboot_required '설치 완료 · 서버를 재부팅한 뒤 같은 검수 명령을 다시 실행하세요.' raw/setup.log
     stage awaiting_reboot
