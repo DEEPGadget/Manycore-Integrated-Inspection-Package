@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# The vendor archive and the two complete OS exports are independent.
+collect_grabber_archive() {
+    local work=$1 raw=$2 rc=0
+    local script="$setup_workdir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
+    if [[ ! -r $script && $setup_workdir == "$manycore_build_dir" ]]; then
+        script="$script_dir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
+    fi
+    if [[ ! -r $script ]]; then
+        printf 'Log-Grabber script missing: %s\n' "$script" >> "$raw"
+        return 1
+    fi
+    printf '[진단] Log-Grabber 실행\n' >&2
+    run_command_live 900 "$work/grabber.stdout" "$work/grabber.stderr" env SKIP_TOOLS=1 \
+        bash -c 'cd -- "$1" || exit; exec bash "$2" log-grabber' bash "$work" "$script" || rc=$?
+    cat "$work/grabber.stdout" "$work/grabber.stderr" >> "$raw"
+    if (( rc )); then
+        printf 'Log-Grabber exited with code %s.\n' "$rc" >> "$raw"
+        return 1
+    fi
+    if [[ ! -s $work/log-grabber.tar.gz || -L $work/log-grabber.tar.gz ]] ||
+        ! tar -tzf "$work/log-grabber.tar.gz" > "$work/grabber.contents" 2>> "$raw" ||
+        [[ ! -s $work/grabber.contents ]]; then
+        printf 'Log-Grabber did not produce a valid archive.\n' >> "$raw"
+        return 1
+    fi
+    mv -- "$work/log-grabber.tar.gz" "$run_dir/attachments/"
+}
+
+collect_package_inventory() {
+    local work=$1 raw=$2
+    printf '[진단] 설치 패키지 목록 수집\n' >&2
+    if ! run_command 120 "$work/installed-packages.tsv" "$work/packages.stderr" \
+        bash "$script_dir/migrate-packages.sh" export; then
+        cat "$work/packages.stderr" >> "$raw"
+        return 1
+    fi
+    if [[ $(wc -l < "$work/installed-packages.tsv") -le 2 ]]; then
+        printf 'The OS package inventory has no package rows.\n' >> "$raw"
+        return 1
+    fi
+    mv -- "$work/installed-packages.tsv" "$run_dir/attachments/"
+}
+
+collect_var_log_archive() {
+    local work=$1 raw=$2 log_root rc=0
+    log_root=$(realpath -e -- /var/log) || { printf 'Cannot resolve /var/log.\n' >> "$raw"; return 1; }
+    if [[ ! -d $log_root || $work == "$log_root" || $work == "$log_root/"* ]]; then
+        printf 'The log archive output must be outside /var/log.\n' >> "$raw"
+        return 1
+    fi
+    # GNU tar records symlinks as links and retains rotated logs and the journal files.
+    printf '[진단] /var/log 아카이브 생성\n' >&2
+    run_command_live 0 "$work/var-log.stdout" "$work/var-log.stderr" \
+        tar -C "$log_root" -czf "$work/var-log.tar.gz" . || rc=$?
+    cat "$work/var-log.stderr" >> "$raw"
+    if (( rc > 1 )) || [[ ! -s $work/var-log.tar.gz ]] ||
+        ! tar -tzf "$work/var-log.tar.gz" >/dev/null 2>> "$raw"; then
+        printf 'Could not create a valid /var/log archive (tar exit %s).\n' "$rc" >> "$raw"
+        return 1
+    fi
+    mv -- "$work/var-log.tar.gz" "$run_dir/attachments/" || return 1
+    if (( rc )); then
+        printf 'The /var/log archive was generated with a tar warning (exit %s).\n' "$rc" >> "$raw"
+        return 1
+    fi
+}
+
+collect_log_bundle() {
+    local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size nvidia=0
+    local status=collected summary= attachments='[]'
+    local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz dmesg.log)
+    mkdir -p -- "$run_dir/attachments"
+    work=$(mktemp -d -- "$run_dir/.log-collection.XXXXXXXX")
+    : > "$run_dir/$raw"
+
+    if collect_grabber_archive "$work" "$run_dir/$raw"; then
+        summary='Log-Grabber 진단 아카이브 수집 완료'
+    else
+        status=error
+        summary='Log-Grabber 진단 아카이브 미수집 · 원본 확인'
+    fi
+    if collect_package_inventory "$work" "$run_dir/$raw"; then
+        summary+=$'\n'"설치 패키지 수집 완료 · $(( $(wc -l < "$run_dir/attachments/installed-packages.tsv") - 2 ))개"
+    else
+        status=error
+        summary+=$'\n설치 패키지 미수집 · 원본 확인'
+    fi
+    if collect_var_log_archive "$work" "$run_dir/$raw"; then
+        summary+=$'\n/var/log 수집 완료'
+    else
+        status=error
+        summary+=$'\n/var/log 수집 오류 또는 경고 · 원본 확인'
+    fi
+    if has_accelerator nvidia; then nvidia=1; fi
+    if collect_inspection_diagnostics "$run_dir" "$nvidia" 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
+        summary+=$'\n''커널 진단 로그 수집 완료'
+        if (( nvidia )); then
+            if [[ -f $run_dir/nvidia-bug-report.log.gz ]]; then
+                files+=(nvidia-bug-report.log.gz)
+            else
+                files+=(nvidia-bug-report.log)
+            fi
+        fi
+    else
+        status=error
+        summary+=$'\n''커널 또는 NVIDIA 진단 수집 오류 · 원본 확인'
+    fi
+
+    for path in "${files[@]}"; do
+        [[ -f $run_dir/$path ]] || continue
+        name=${path##*/}
+        chmod 640 -- "$run_dir/$path"
+        size=$(stat -c %s -- "$run_dir/$path")
+        mime=application/gzip
+        if [[ $name == *.tsv ]]; then mime=text/tab-separated-values; fi
+        if [[ $name == *.log ]]; then mime=text/plain; fi
+        summary+=$'\n'"첨부: $path ($size bytes)"
+        attachments=$(jq -c --arg path "$path" --arg name "$name" --arg type "$mime" --argjson size "$size" \
+            '. + [{path:$path, filename:$name, media_type:$type, size_bytes:$size}]' <<< "$attachments")
+    done
+    # Delete only this run's temporary collection files, including invalid archives.
+    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,var-log.stdout,var-log.stderr,var-log.tar.gz}
+    rmdir -- "$work" 2>/dev/null || :
+    printf '\n%s\n' "$summary" >&2
+    write_result "$id" "$status" "$summary" "$raw" '' "$attachments"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
+    run_step_entry "${BASH_SOURCE[0]}" logs "$@"
+fi

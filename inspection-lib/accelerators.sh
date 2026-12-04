@@ -1,0 +1,37 @@
+# Match numeric PCI IDs, independently of the local pci.ids version.
+detect_accelerators() {
+    local pci
+    pci=$(LC_ALL=C lspci -Dn) || return
+    awk '
+        $3 ~ /^10de:/ && $2 ~ /^(0300|0302|0380|1200):$/ {print "nvidia"; next}
+        $3 ~ /^1e52:(401e|b140)$/ {print "tenstorrent"; next}
+        $3 == "1ed2:0000" {print "furiosa-warboy"; next}
+        $3 == "1ed2:0001" {print "furiosa-rngd"; next}
+        $3 ~ /^(1e52|1ed2):/ {print "unsupported:" $3}
+    ' <<< "$pci" | sort -u
+}
+
+has_accelerator() {
+    grep -Fxq -- "$1" <<< "$accelerators"
+}
+
+show_accelerators() {
+    local vendor rc=0
+    for vendor in "$@"; do
+        printf '\n[%s]\n' "$vendor"
+        case "$vendor" in
+            nvidia) nvidia-smi || rc=1 ;;
+            tenstorrent) tt-smi -ls || rc=1 ;;
+            furiosa-rngd) furiosa-smi info --format full || rc=1 ;;
+            furiosa-warboy) furiosactl info || rc=1 ;;
+            unsupported:*) printf 'Unsupported PCI ID: %s\n' "${vendor#*:}"; rc=1 ;;
+        esac
+    done
+    return "$rc"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    source "$(dirname -- "${BASH_SOURCE[0]}")/execution-log.sh"
+    run_with_execution_log "${BASH_SOURCE[0]}" "$@"
+    show_accelerators "$@"
+fi

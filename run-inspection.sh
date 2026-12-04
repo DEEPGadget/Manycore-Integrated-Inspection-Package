@@ -1,0 +1,351 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
+run_with_execution_log "${BASH_SOURCE[0]}" "$@"
+umask 027
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures stress-tests progress steps; do
+    source "$script_dir/inspection-lib/$lib.sh"
+done
+source "$script_dir/setup/build-rngd-burn.sh"
+
+usage() {
+    cat <<'EOF'
+사용 형식
+  bash run-inspection.sh [start] [옵션]
+  bash run-inspection.sh initial [옵션]
+  bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
+  bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
+  bash run-inspection.sh status [--sn SN] [--output DIR] [--follow]
+  sudo bash run-inspection.sh resume /경로/manifest.json
+
+모드
+  start        설치 후 재부팅 대기. 재부팅 후 같은 명령으로 검수 재개 (기본 모드)
+  initial      NVIDIA 초기검수. 옵션은 initial --help 참조
+  collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
+  step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
+  status       결과 상태 조회. --follow로 상태 변경을 계속 표시
+  resume       재부팅 대기 중인 검수를 manifest.json으로 재개
+
+장비·경로 [start / collect / step]
+  --sn SN, --serial SN   장비 시리얼 (start / step 기본값은 SMBIOS 값)
+  --case-id ID           검수 ID (start / step 기본값은 호스트명과 실행 시각)
+  --os-context MODE      shipping | test-ssd | test | unknown
+  --output DIR           결과 폴더 (기본 ~/manycore-sw-inspection/result)
+  --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
+  --scratch DIR          디스크 시험 경로 (start / step 기본 ~/fio-test)
+
+설치 [start / step prepare]
+  --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용)
+  --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
+  --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
+  --setup FILE           설치 스크립트 (기본 setup/setup-inspection.sh)
+  --setup-workdir DIR    빌드·도구 경로 (기본 ~/manycore-sw-inspection/build)
+
+시험 [start / collect --run-tests / step tests]
+  --inspection-type TYPE  new | add | rma | other (기본 new)
+                          new는 동시 부하에 디스크 포함, 그 외는 CPU·RAM·GPU
+  --burning on|off        동시 버닝 설정 (기본 on)
+  --gpus all|0,2          NVIDIA 버닝 대상 GPU 번호 (기본 all)
+  --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
+  --burn-seconds N        버닝 시간 (기본 3600초)
+  --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
+  --test-seconds N        개별 RAM·디스크 시험 시간 (기본 300초)
+  --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
+  --nccl-gpus N           NCCL 시험 GPU 수 (기본 4)
+  --burnin FILE           NVIDIA 버닝 실행 파일 지정
+  --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
+  --gpu-only              NVIDIA GPU 버닝만 실행 (step tests 전용)
+
+  collect --run-tests에서 NVIDIA 시험은 --nccl FILE, 신규 검수는 --scratch DIR 필요.
+  같은 S/N의 결과는 start에서 재개할 검수가 없거나 collect를 실행하면 교체됩니다.
+  종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.
+EOF
+}
+die() { printf '%s\n' "$*" >&2; exit 2; }
+
+case_id= serial= os_context= output="$manycore_result_dir" scratch= result_group=
+driver= cuda= burnin= nccl= gadget_dir=
+rngd_tool_dir= inspection_build_dir=
+setup_script="$script_dir/setup/setup-inspection.sh"
+setup_workdir="$manycore_build_dir"
+burn_seconds=3600 test_seconds=300 nccl_gpus=4 memory_mib=auto
+burn_gpus=all burn_gpu_uuids= available_gpu_count=0
+gpu_temp_limit=75
+idle_seconds=60
+gpu_only=0
+accelerators=
+run_tests=0 installed=0 skip_install=0
+burning=on inspection_type=new
+step_name=
+
+read_serial() {
+    local value=
+    if [[ -r /sys/class/dmi/id/product_serial ]]; then
+        IFS= read -r value < /sys/class/dmi/id/product_serial || :
+    elif have dmidecode; then
+        value=$(timeout -k 2 10 dmidecode -s system-serial-number 2>/dev/null) || value=
+    fi
+    # SMBIOS defaults do not identify a physical system.
+    value=$(sed -E '/^[[:space:]]*#/d; s/^[[:space:]]+|[[:space:]]+$//g; /^[[:space:]]*$/d' <<< "$value" | sed -n '1p')
+    case "${value,,}" in
+        ''|none|unknown|'default string'|'system serial number'|'to be filled by o.e.m.'|'not specified'|'not applicable'|0123456789)
+            value=unknown ;;
+    esac
+    printf '%s\n' "$value"
+}
+
+apply_start_defaults() {
+    local account_home=${HOME:-} login_record account=${SUDO_USER:-}
+    case_id=${case_id:-"$(hostname)-$(date -u +%Y%m%dT%H%M%S%NZ)"}
+    serial=${serial:-"$(read_serial)"}
+    os_context=${os_context:-unknown}
+    if [[ -n $account && $account != root ]]; then
+        if [[ -z $scratch ]]; then
+            login_record=$(getent passwd "$account") || die '실행 계정의 홈 경로를 찾을 수 없습니다.'
+            IFS=: read -r _ _ _ _ _ account_home _ <<< "$login_record"
+        fi
+        result_group=${result_group:-"$(id -gn -- "$account")"}
+    fi
+    case "$mode:$step_name" in step:baseline|step:logs) return ;; esac
+    if (( gpu_only )); then return 0; fi
+    if [[ -z $scratch ]]; then
+        [[ $account_home == /* && -d $account_home ]] || die '실행 계정의 홈 디렉터리를 확인하세요.'
+        scratch="$account_home/fio-test"
+        if [[ -n $account && $account != root ]]; then
+            runuser -u "$account" -- mkdir -p -- "$scratch"
+        else
+            mkdir -p -- "$scratch"
+        fi
+    fi
+}
+
+parse_options() {
+    while (( $# )); do
+        local key=$1 field
+        case "$key" in
+            -h|--help) usage; exit 0 ;;
+            --no-reboot) shift; continue ;;
+            --run-tests) run_tests=1; shift; continue ;;
+            --skip-install)
+                [[ $mode == start ]] || die '--skip-install은 본 검수(start)에서 사용할 수 있습니다.'
+                skip_install=1; shift; continue ;;
+            --gpu-only)
+                [[ $mode == step && $step_name == tests ]] || die '--gpu-only는 step tests에서 사용할 수 있습니다.'
+                gpu_only=1; shift; continue ;;
+            --installed)
+                [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
+                installed=1; shift; continue ;;
+            --setup) field=setup_script ;;
+            --rngd-tool-dir)
+                [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
+                field=rngd_tool_dir ;;
+            --sn) field=serial ;;
+            --gpus) field=burn_gpus ;;
+            --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
+            --burnin|--nccl|--setup-workdir|--burn-seconds|--test-seconds|--nccl-gpus|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
+                field=${key#--}; field=${field//-/_} ;;
+            *) die "알 수 없는 옵션: $key" ;;
+        esac
+        (( $# >= 2 )) || die "$key 값이 필요합니다."
+        printf -v "$field" '%s' "$2"
+        shift 2
+    done
+}
+
+require_jq() {
+    have jq && return 0
+    [[ $EUID == 0 && $skip_install == 0 && ( $mode == start || ( $mode == step && $step_name == prepare ) ) ]] ||
+        die 'jq가 필요합니다. 설치 후 다시 실행하세요.'
+    printf '검수 결과 생성에 필요한 jq를 설치합니다.\n' >&2
+    if have apt-get; then
+        apt-get update >&2
+        DEBIAN_FRONTEND=noninteractive apt-get install -y jq >&2
+    elif have dnf; then
+        dnf install -y jq >&2
+    fi
+    have jq || die 'jq를 설치할 수 없습니다.'
+}
+
+run_workflow() {
+    local ready=1 item
+    if record_accelerators; then
+        prepare_tests || ready=0
+    else
+        write_result 00_prepare error 'lspci로 가속기를 식별할 수 없습니다.'
+        ready=0
+    fi
+    collect_hardware_step
+    stage tests
+    if (( ready && run_tests )); then
+        run_stress_tests
+    else
+        local reason='기본 수집 모드'
+        (( ! run_tests )) || reason='시험 준비 오류'
+        for item in 25_burnin 26_memory_test 27_disk_test 28_nccl; do
+            write_result "$item" not_collected "$reason"
+        done
+    fi
+    collect_final_logs_step
+    update_manifest --arg at "$(timestamp)" '.finished_at = $at'
+    if (( ready )); then stage ready_for_review; else stage blocked; exit 2; fi
+}
+
+check_root_path() {
+    local path=$1 permissions
+    [[ -e $path && ! -L $path && $(stat -c %u -- "$path") == 0 ]] || return 1
+    permissions=$(stat -c %a -- "$path")
+    (( (8#$permissions & 8#22) == 0 ))
+}
+
+load_saved_options() {
+    local mode=resume checkpoint=$1
+    local -a options
+    check_root_path "$checkpoint" || die '관리자가 저장한 검수 설정을 확인하세요.'
+    mapfile -d '' -t options < <(jq -j '.[] | ., "\u0000"' "$checkpoint")
+    (( "${#options[@]}" )) || die '검수 재개 옵션을 읽을 수 없습니다.'
+    parse_options "${options[@]}"
+    # Old checkpoints stored a generated default as though it were an override.
+    if [[ $burnin == "$setup_workdir/projects/prodtech_inspection/run-burnin.sh" ]]; then burnin=; fi
+}
+
+resume() {
+    local mode=resume
+    (( EUID == 0 )) || die '검수 재개에는 관리자 권한이 필요합니다.'
+    if grep -Eq '/manycore-inspection_[^/[:space:]]+\.service(/|$)' /proc/self/cgroup; then
+        die '서버에 접속해 같은 검수 명령을 직접 다시 실행하세요.'
+    fi
+    [[ $# == 1 && ${1##*/} == manifest.json && ! -L $1 ]] || die 'manifest.json 경로를 지정하세요.'
+    local requested=$1 checkpoint
+    manifest=$(realpath -e -- "$requested") || die '검수 결과 목록을 찾을 수 없습니다.'
+    run_dir=${manifest%/*}
+    lock_results "${run_dir%/*}" || exit 2
+    checkpoint="$run_dir/.resume.json"
+    check_root_path "$run_dir" && check_root_path "$manifest" && check_root_path "$checkpoint" ||
+        die '관리자 소유의 검수 실행 파일을 지정하세요.'
+    exec {run_lock}< "$run_dir"
+    flock -xn "$run_lock" || die '이 검수 실행은 이미 진행 중입니다.'
+    trap 'publish_manycore_result || :' EXIT
+    [[ $(jq -r '.stage' "$manifest") == awaiting_reboot ]] || die '재부팅 대기 상태에서만 재개할 수 있습니다.'
+    announce
+    if [[ $(jq -r '.setup_boot_id' "$manifest") == "$(boot_id)" ]]; then
+        printf '아직 재부팅하지 않았습니다. 재부팅 후 같은 검수 명령을 다시 실행하세요.\n' >&2
+        exit 3
+    fi
+    load_saved_options "$checkpoint"
+    host=$(jq -r '.hostname' "$manifest")
+    run_started_at=$(jq -er '.started_at' "$manifest")
+    trap stop_run INT TERM
+    disarm_resume
+    run_workflow
+}
+
+require_setup_workdir() {
+    if [[ $setup_workdir == "$manycore_build_dir" ]]; then
+        ensure_manycore_dir "$manycore_storage_root"
+        ensure_manycore_dir "$manycore_build_dir"
+    fi
+    [[ -r $setup_script && -d $setup_workdir ]] || die '기존 설치 파일과 작업 디렉터리를 확인하세요.'
+}
+
+validate_inspection_options() {
+    local number
+    burning=${burning,,}
+    inspection_type=${inspection_type,,}
+    if (( skip_install )) && [[ -n $driver ]]; then
+        die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
+    fi
+    case "$burning" in on|off) ;; *) die '--burning에 on 또는 off를 지정하세요.' ;; esac
+    case "$inspection_type" in new|add|rma|other) ;; *) die '--inspection-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
+    case "$os_context" in
+        shipping|test-ssd|test|unknown) ;;
+        *) die '--os-context에 shipping, test-ssd, test 중 하나를 지정하세요.' ;;
+    esac
+    for number in "$burn_seconds" "$test_seconds" "$nccl_gpus"; do
+        [[ $number =~ ^[1-9][0-9]{0,7}$ ]] || die '시간과 GPU 수는 양수로 지정하세요.'
+    done
+    [[ $memory_mib == auto || $memory_mib =~ ^[1-9][0-9]{0,7}$ ]] ||
+        die '--memory-mib에는 양수를 지정하세요.'
+    [[ $burn_gpus == all || $burn_gpus =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]] ||
+        die '--gpus에는 all 또는 쉼표로 구분한 GPU 번호를 지정하세요. 예: --gpus 0,2'
+    [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 75 )) ||
+        die '--gpu-temp-limit은 1~75 사이의 정수로 지정하세요.'
+    if [[ $idle_seconds != 0 ]]; then
+        [[ $idle_seconds =~ ^[1-9][0-9]{1,2}$ ]] && (( idle_seconds >= 60 && idle_seconds <= 600 )) ||
+            die '--idle-seconds는 60~600 사이의 정수로 지정하세요.'
+    fi
+    [[ -z $cuda || $cuda =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] ||
+        die '--cuda는 MAJOR.MINOR[.PATCH] 형식으로 지정하세요.'
+}
+
+normalize_inspection_paths() {
+    output=$(realpath -m -- "$output")
+    setup_workdir=$(realpath -m -- "$setup_workdir")
+    setup_script=$(realpath -m -- "$setup_script")
+    [[ -z $scratch ]] || scratch=$(realpath -m -- "$scratch")
+    [[ -z $burnin ]] || burnin=$(realpath -m -- "$burnin")
+    [[ -z $nccl ]] || nccl=$(realpath -m -- "$nccl")
+}
+
+mode=${1:-start}
+case "$mode" in
+    --help|-h) usage; exit 0 ;;
+    initial)
+        shift
+        run_initial_inspection "$@"
+        exit ;;
+    resume) shift; require_jq; resume "$@"; exit ;;
+    status) shift; require_jq; inspection_status "$@"; exit ;;
+    step)
+        step_name=${2:-}
+        case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac
+        shift 2 ;;
+    start|collect) if (( $# )); then shift; fi ;;
+    --*) mode=start ;;
+    *) usage >&2; exit 2 ;;
+esac
+parse_options "$@"
+if [[ $mode == start || $mode == step ]]; then
+    if (( EUID != 0 )); then
+        have sudo || die '검수에는 sudo 또는 관리자 계정이 필요합니다.'
+        if [[ $mode == step ]]; then
+            exec sudo -- bash "$script_dir/run-inspection.sh" step "$step_name" "$@"
+        fi
+        exec sudo -- bash "$script_dir/run-inspection.sh" start "$@"
+    fi
+    apply_start_defaults
+fi
+validate_inspection_options
+if [[ $mode == start ]]; then
+    run_tests=1
+fi
+if (( run_tests )); then
+    [[ $inspection_type != new || -d $scratch ]] || die '신규 검수에는 유효한 디스크 시험 폴더가 필요합니다.'
+fi
+normalize_inspection_paths
+require_jq
+if [[ $mode == step ]]; then
+    run_independent_step "$step_name" "$@"
+    exit
+fi
+if [[ $mode == start ]]; then
+    saved_manifest="$(result_directory)/manifest.json"
+    if [[ -f $saved_manifest ]] &&
+        jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null; then
+        printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
+        resume "$saved_manifest"
+        exit
+    fi
+    if (( ! skip_install )); then require_setup_workdir; fi
+fi
+init_results
+trap 'publish_manycore_result || :' EXIT
+trap stop_run INT TERM
+announce
+if [[ $mode == start ]] && (( ! skip_install )); then
+    install_workflow
+    exit 3
+fi
+if (( skip_install )); then printf '설치 생략 · 기존 시험 도구를 확인한 뒤 검수 시작\n' >&2; fi
+run_workflow

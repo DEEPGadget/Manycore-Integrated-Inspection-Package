@@ -1,11 +1,9 @@
-# setup.sh 가 받아오는 외부 저장소
-/gadget-burn/
-/deepgadget-log-grabber/
-/nccl-tests/
-/gpu-burn/
-/fio/
+# Inspection outputs
+/logs/
+/result/
+/results/
+/build/
 
-# 실행 결과물 (실행한 디렉터리에 생성됨)
-inspect_*/
-setup_*/
-*_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_[0-9][0-9][0-9][0-9][0-9][0-9]/
+# Distribution files
+/manycore-sw-inspection-*.tar.gz
+/MANYCORE-SW-Inspector-*.exe

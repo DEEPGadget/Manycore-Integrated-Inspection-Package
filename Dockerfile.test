@@ -1,0 +1,5 @@
+FROM ubuntu:24.04
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+CMD ["bash", "/work/test_inspection_docker.sh"]

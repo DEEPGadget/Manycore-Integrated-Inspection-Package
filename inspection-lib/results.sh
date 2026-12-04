@@ -1,0 +1,221 @@
+
+# Result files and process management.
+declare -A titles=(
+    [00_prepare]="실행 준비" [01_location]="장소" [02_room_temp]="실내온도"
+    [03_boot_logo]="BIOS Boot Logo" [04_display]="화면 출력"
+    [05_cpu]="CPU 정보" [06_memory]="Memory 정보" [07_storage]="Storage 정보"
+    [08_gpu]="GPU 정보" [09_infiniband]="InfiniBand" [10_other_pci]="기타 추가 부품"
+    [11_raid_status]="RAID 볼륨 상태" [12_pcie]="PCIe 연결 상태"
+    [13_network]="Network 상태" [14_usb]="USB 포트 상태" [15_psu]="PSU 상태"
+    [16_gadgetini]="Gadgetini 그래프" [17_pwm]="PWM 범위" [18_timezone]="Time Zone"
+    [19_bios]="BIOS 설정" [20_grub]="GRUB 설정" [21_acs]="OS ACS 상태"
+    [22_power]="전원관리 서비스" [23_updates]="자동 업데이트"
+    [24_persistence]="NVIDIA Persistence Mode"
+    [25_burnin]="동시 부하 (Burn-In)" [26_memory_test]="Memory Stress Test"
+    [27_disk_test]="Disk Stress Test" [28_nccl]="Multi-GPU NCCL Test"
+    [29_raid_events]="RAID 이벤트" [30_dmesg]="OS Log" [31_sel]="IPMI SEL"
+    [32_log_bundle]="전체 로그"
+)
+active=()
+scratch_run=
+
+timestamp() { date --iso-8601=seconds; }
+have() { command -v "$1" >/dev/null; }
+
+lock_results() {
+    exec {result_lock}< "$1" || return
+    flock -xn "$result_lock" || {
+        printf '같은 결과 경로에서 검수가 진행 중입니다. %s\n' "$1" >&2
+        return 1
+    }
+}
+
+replace_previous_result() {
+    local old=$1 previous="$1/manifest.json" retired
+    [[ ! -e $old && ! -L $old ]] && return 0
+    if [[ -L $old || ! -d $old || ! -f $previous || -L $previous ]] ||
+        mountpoint -q -- "$old" ||
+        ! jq -e --arg sn "$serial" '.schema_version == 1 and .serial == $sn' "$previous" >/dev/null; then
+        printf '같은 S/N의 기존 검수 폴더인지 확인할 수 없습니다. %s\n' "$old" >&2
+        return 1
+    fi
+    if [[ -e /etc/systemd/system/manycore-${old##*/}.service ]]; then
+        printf '기존 검수의 자동 재개가 예약되어 있습니다. %s\n' "$old" >&2
+        return 1
+    fi
+    retired=$(mktemp -d -- "$output/.inspection-replace.XXXXXXXX") || return
+    mv -T -- "$old" "$retired/previous" || { rmdir -- "$retired"; return 1; }
+    rm -rf --one-file-system -- "$retired/previous" || return
+    rmdir -- "$retired" || return
+    printf '기존 검수 결과 폴더를 교체합니다. %s\n' "$old" >&2
+}
+
+# The caller owns the run directory and serializes its updates.
+update_manifest() {
+    jq "$@" "$manifest" > "$run_dir/.manifest.tmp"
+    mv -f -- "$run_dir/.manifest.tmp" "$manifest"
+}
+
+result_directory() {
+    local folder_serial=${serial//[^a-zA-Z0-9._-]/_}
+    printf '%s/inspection_%s\n' "$output" "${folder_serial:0:80}"
+}
+
+init_results() {
+    if [[ ! -d $output ]]; then
+        if [[ $output == "$manycore_result_dir" ]]; then
+            ensure_manycore_output_dir "$output" || return
+        else
+            mkdir -p -- "$output"
+            if [[ -n $result_group ]]; then chgrp -- "$result_group" "$output"; fi
+        fi
+    fi
+    if [[ -z ${result_lock:-} ]]; then lock_results "$output" || return; fi
+    run_dir=$(result_directory)
+    replace_previous_result "$run_dir" || return
+    mkdir -m 700 -- "$run_dir" || return
+    if [[ -n $result_group ]]; then
+        chgrp -- "$result_group" "$run_dir"
+        chmod 2750 -- "$run_dir"
+    fi
+    mkdir -- "$run_dir/raw"
+    manifest="$run_dir/manifest.json"
+    host=$(hostname)
+    run_started_at=$(timestamp)
+    if [[ ${host,,} == test-ssd ]]; then os_context=test-ssd; fi
+    {
+        for item in "${!titles[@]}"; do
+            printf '%s\t%s\n' "$item" "${titles[$item]}"
+        done
+    } | jq -Rn --arg case "$case_id" --arg serial "$serial" --arg host "$host" \
+        --arg os "$os_context" --arg at "$run_started_at" \
+        --arg type "$inspection_type" --arg burning "$burning" --arg gpus "$burn_gpus" '
+        {schema_version:1, case_id:$case, serial:$serial, hostname:$host, os_context:$os,
+         inspection_type:$type, burning:$burning, burn_gpus:$gpus,
+         started_at:$at, stage:"prepare", items:(
+           [inputs | split("\t") | {key:.[0], value:{title:.[1],status:"pending",log:null}}]
+           | from_entries)}' > "$manifest"
+}
+
+publish_manycore_result() {
+    [[ -n ${manycore_operator:-} ]] || return 0
+    check_root_path "$run_dir" || return 1
+    # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
+    find -P "$run_dir" -xdev \
+        \( -type d -name '.*' -prune \) -o \
+        \( -type f ! -name '.*' ! -name manifest.json \
+            -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \)
+}
+
+announce() { jq -cn --arg manifest "$manifest" '{manifest:$manifest}'; }
+
+stage() {
+    update_manifest --arg stage "$1" '.stage = $stage'
+    printf '[%s]\n' "$1" >&2
+}
+
+write_result() {
+    local id=$1 status=$2 body=$3 raw=${4:-} original=${5:-} stamp
+    local attachments=${6:-null}
+    local serial_label=$serial
+    [[ $serial_label != unknown ]] || serial_label='확인 필요'
+    stamp=$(timestamp)
+    {
+        printf '검수 시작 시각: %s\n' "$run_started_at"
+        if [[ $os_context == test-ssd || ${host,,} == test-ssd ]]; then
+            printf '환경: 테스트 SSD (test-ssd)\n'
+        fi
+        printf '\n'
+        if [[ -n $original ]]; then
+            cat -- "$original"
+        else
+            printf '%s\n장비 S/N %s | %s\n\n%s\n' "${titles[$id]}" "$serial_label" "$host" "$body" |
+                LC_ALL=C sed -E $'s/\x1b\\[[0-?]*[ -/]*[@-~]//g;s/\r//g'
+        fi
+    } > "$run_dir/.$id.tmp"
+    mv -f -- "$run_dir/.$id.tmp" "$run_dir/$id.log"
+    update_manifest --arg id "$id" --arg status "$status" --arg stamp "$stamp" --arg raw "$raw" \
+        --argjson attachments "$attachments" \
+        '.items[$id] += {status:$status, log:($id+".log"),
+          raw:(if $raw == "" then null else $raw end), collected_at:$stamp}
+        | if $attachments == null then . else .items[$id].attachments = $attachments end'
+}
+
+run_command() {
+    local seconds=$1 out=$2 err=$3 rc=0 pid
+    local out_fd err_fd out_pid err_pid stream_rc=0
+    shift 3
+    if (( ${command_live_output:-0} )); then
+        exec {out_fd}> >(tee --output-error=warn -- "$out" >&2)
+        out_pid=$!
+        exec {err_fd}> >(tee --output-error=warn -- "$err" >&2)
+        err_pid=$!
+        LC_ALL=C NO_COLOR=1 timeout -k 5 "$seconds" stdbuf -oL -eL "$@" </dev/null >&"$out_fd" 2>&"$err_fd" &
+        pid=$!
+        exec {out_fd}>&- {err_fd}>&-
+    else
+        LC_ALL=C NO_COLOR=1 timeout -k 5 "$seconds" "$@" </dev/null > "$out" 2> "$err" &
+        pid=$!
+    fi
+    active+=("$pid")
+    wait "$pid" || rc=$?
+    unset "active[$((${#active[@]} - 1))]"
+    if (( ${command_live_output:-0} )); then
+        wait "$err_pid" || stream_rc=1
+        wait "$out_pid" || stream_rc=1
+        if (( rc == 0 && stream_rc )); then rc=$stream_rc; fi
+    fi
+    return "$rc"
+}
+
+run_command_live() {
+    local command_live_output=1
+    run_command "$@"
+}
+
+capture() {
+    local id=$1 formatter=$2 seconds=$3 rc=0 body raw
+    shift 3
+    raw="raw/$id.log"
+    printf '\n[%s] %s · %s\n' "$id" "${titles[$id]}" "${1##*/}" >&2
+    run_command "$seconds" "$run_dir/.stdout" "$run_dir/.stderr" "$@" || rc=$?
+    cat "$run_dir/.stdout" "$run_dir/.stderr" > "$run_dir/$raw"
+    if (( rc )); then
+        body=$(head -n 6 "$run_dir/.stderr")
+        [[ -n $body ]] || body=$(head -n 6 "$run_dir/.stdout")
+        printf '종료 코드 %s\n%s\n' "$rc" "$body" >&2
+        write_result "$id" error "$(printf '수집 오류 (종료 코드 %s)\n%s' "$rc" "$body")" "$raw"
+    elif [[ $formatter == verbatim ]]; then
+        if [[ -s $run_dir/.stdout ]]; then
+            cat -- "$run_dir/.stdout" >&2
+            write_result "$id" collected '' "$raw" "$run_dir/.stdout"
+        else
+            write_result "$id" error "출력 확인 필요 · 원본: $raw" "$raw"
+        fi
+    elif body=$("$formatter" < "$run_dir/.stdout") && [[ -n $body ]]; then
+        printf '%s\n' "$body" >&2
+        write_result "$id" collected "$body" "$raw"
+    else
+        printf '출력 확인 필요 · %s/%s\n' "$run_dir" "$raw" >&2
+        write_result "$id" error "출력 확인 필요 · 원본: $raw" "$raw"
+    fi
+    rm -f -- "$run_dir/.stdout" "$run_dir/.stderr"
+}
+
+stop_run() {
+    trap '' INT TERM
+    if (( ${#active[@]} )); then
+        kill -TERM "${active[@]}" 2>/dev/null || :
+        wait "${active[@]}" 2>/dev/null || :
+    fi
+    clean_scratch
+    stage interrupted
+    exit 130
+}
+
+clean_scratch() {
+    if [[ -n $scratch_run ]]; then
+        rm -f -- "$scratch_run/benchmark"
+        rmdir -- "$scratch_run" 2>/dev/null || :
+    fi
+}
