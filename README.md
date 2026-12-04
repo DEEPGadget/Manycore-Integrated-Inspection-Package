@@ -28,6 +28,18 @@ bash run-inspection.sh initial --gpus 0,2
 
 `--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 선택 GPU가 2장 이상일 때 실행합니다. `cpu-only`와 초기검수는 NCCL을 생략합니다.
 
+## Docker와 StorCLI 설치
+
+소프트웨어 검수의 `setup/setup-inspection.sh`는 가속기 드라이버 설치 후 Docker를 준비합니다. NVIDIA GPU 장비에는 NVIDIA Container Toolkit을 설치하고 Docker 런타임을 등록합니다. 컨테이너 CUDA 버전은 이미지 태그로 선택하고, 호스트 NVIDIA 드라이버가 해당 버전을 지원해야 합니다.
+
+Broadcom/LSI MegaRAID 장비에서는 StorCLI도 설치합니다. 기본 Broadcom 패키지는 `007.2705.0000.0000`이며 컨트롤러에 다른 버전이 필요하면 공식 배포 파일을 지정할 수 있습니다.
+
+```bash
+sudo bash setup/install-docker.sh
+sudo bash setup/install-storcli.sh
+sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
+```
+
 ## 결과와 구성
 
 - 실행마다 `result/inspection_<S/N>/raw/<UTC 시각>/`에 원본 로그, 항목별 로그, 첨부와 `manifest.json`을 보존합니다. 재부팅 후 재개하면 같은 실행 폴더에 이어서 기록합니다.

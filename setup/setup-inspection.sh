@@ -9,7 +9,7 @@ usage() {
     printf 'Defaults: newest NVIDIA Open driver and CUDA Toolkit in the configured repositories.\n'
     printf 'Use latest in either position to select that version automatically.\n'
     printf 'Requires configured OS and NVIDIA repositories. On unsubscribed RHEL use local OS repositories.\n'
-    printf 'Detects PCI accelerators and installs matching drivers, then clones inspection projects.\n'
+    printf 'Detects PCI accelerators and installs matching drivers, Docker, and storage tools, then clones inspection projects.\n'
     printf 'Logs are saved under the checkout’s logs/ directory by default.\n'
 }
 
@@ -71,13 +71,13 @@ kernel_modules_snapshot() {
 }
 
 modules_before=$(kernel_modules_snapshot)
-run_stage '[1/7] Applying automatic update settings' \
+run_stage '[1/9] Applying automatic update settings' \
     bash "$script_dir/apply-system-settings.sh" updates </dev/null
-run_stage '[2/7] Installing common inspection packages' \
+run_stage '[2/9] Installing common inspection packages' \
     bash "$script_dir/install-projects.sh" --packages-only </dev/null
 
 accelerators=$(detect_accelerators) || { printf 'PCI accelerator detection failed (lspci).\n' >&2; exit 2; }
-printf '\n[3/7] Detected accelerator types:\n%s\n' "${accelerators:-none}" | as_manycore_operator tee -a -- "$log_file"
+printf '\n[3/9] Detected accelerator types:\n%s\n' "${accelerators:-none}" | as_manycore_operator tee -a -- "$log_file"
 if grep -q '^unsupported:' <<< "$accelerators"; then
     printf 'An accelerator PCI ID has no supported driver mapping.\n' | as_manycore_operator tee -a -- "$log_file" >&2
     exit 2
@@ -101,16 +101,23 @@ while IFS= read -r vendor; do
     esac
 done <<< "$accelerators"
 
+docker_args=()
+if has_accelerator nvidia; then docker_args+=(--nvidia); fi
+run_stage '[4/9] Installing Docker and the applicable GPU runtime' \
+    bash "$script_dir/install-docker.sh" "${docker_args[@]}" </dev/null
+run_stage '[5/9] Installing StorCLI on Broadcom RAID systems' \
+    bash "$script_dir/install-storcli.sh" --if-detected </dev/null
+
 clone_args=(--clone-only deepgadget-log-grabber gadgetini)
 if has_accelerator nvidia; then
     clone_args+=(gadget-burn)
 fi
-run_stage '[4/7] Cloning inspection tools into the managed projects directory' \
+run_stage '[6/9] Cloning inspection tools into the managed projects directory' \
     bash "$script_dir/install-projects.sh" "${clone_args[@]}" </dev/null
-run_stage '[5/7] Installing the Gadgetini host collector' \
+run_stage '[7/9] Installing the Gadgetini host collector' \
     bash "$script_dir/install-gadgetini.sh" </dev/null
 
-run_stage '[6/7] Applying power and boot settings' \
+run_stage '[8/9] Applying power and boot settings' \
     bash "$script_dir/apply-system-settings.sh" boot "$accelerators" </dev/null
 
 modules_after=$(kernel_modules_snapshot)
@@ -131,16 +138,16 @@ fi
 
 if (( ! ${#reboot_reasons[@]} )); then
     if has_accelerator nvidia; then
-        run_stage '[7/7] Applying NVIDIA runtime settings' systemctl start manycore-disable-gpu-acs.service nvidia-pm.service
+        run_stage '[9/9] Applying NVIDIA runtime settings' systemctl start manycore-disable-gpu-acs.service nvidia-pm.service
     fi
-    printf '[7/7] Setup complete. Reboot is not required.\nINSPECTION_REBOOT_REQUIRED=0\n' |
+    printf '[9/9] Setup complete. Reboot is not required.\nINSPECTION_REBOOT_REQUIRED=0\n' |
         as_manycore_operator tee -a -- "$log_file"
     exit 0
 fi
 printf '재부팅 필요 · %s\n' "${reboot_reasons[*]}" | as_manycore_operator tee -a -- "$log_file"
 printf 'INSPECTION_REBOOT_REQUIRED=1\n' | as_manycore_operator tee -a -- "$log_file"
 if (( reboot_after_setup )); then
-    run_stage '[7/7] Rebooting after successful installation.' systemctl reboot
+    run_stage '[9/9] Rebooting after successful installation.' systemctl reboot
 else
-    printf '\n[7/7] Setup complete. Reboot skipped (--no-reboot).\n' | as_manycore_operator tee -a -- "$log_file"
+    printf '\n[9/9] Setup complete. Reboot skipped (--no-reboot).\n' | as_manycore_operator tee -a -- "$log_file"
 fi

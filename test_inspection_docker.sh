@@ -675,6 +675,12 @@ cat > "$base/driver-setup/install-gadgetini.sh" <<'EOF'
 #!/bin/sh
 printf '%s\n' "${0##*/}" >> "$DRIVER_TRACE"
 EOF
+for tool in docker storcli; do
+    cat > "$base/driver-setup/install-$tool.sh" <<'EOF'
+#!/bin/sh
+printf '%s %s\n' "${0##*/}" "$*" >> "$DRIVER_TRACE"
+EOF
+done
 cat > "$base/driver-setup/apply-system-settings.sh" <<'EOF'
 #!/bin/sh
 printf '%s %s\n' "${0##*/}" "$1" >> "$DRIVER_TRACE"
@@ -716,6 +722,8 @@ grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi' "$DRIVER_TRACE"
 grep -q '^apt-get install -y furiosa-driver-rngd furiosa-smi ' "$DRIVER_TRACE"
 test ! -e /etc/dkms/furiosa-driver-rngd.conf
 if grep -q install-nvidia.sh "$DRIVER_TRACE"; then exit 1; fi
+grep -Fxq "install-docker.sh " "$DRIVER_TRACE"
+grep -Fxq "install-storcli.sh --if-detected" "$DRIVER_TRACE"
 : > "$DRIVER_TRACE"
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/install-tenstorrent.sh" 2.12.0 5.0.1
 grep -Fxq 'apt-get install -y --allow-downgrades tenstorrent-dkms=2.12.0 tt-smi=5.0.1' "$DRIVER_TRACE"
@@ -728,6 +736,8 @@ export MOCK_PCI="$MOCK_PCI
 0000:40:00.0 0302: 10de:2684"
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/setup-inspection.sh" --no-reboot 580-open 13.0
 grep -Fxq 'install-nvidia.sh --non-interactive 580-open 13.0' "$DRIVER_TRACE"
+grep -Fxq 'install-docker.sh --nvidia' "$DRIVER_TRACE"
+grep -Fxq 'install-storcli.sh --if-detected' "$DRIVER_TRACE"
 grep -Fxq 'install-gadgetini.sh' "$DRIVER_TRACE"
 grep -Fxq 'apply-system-settings.sh updates' "$DRIVER_TRACE"
 grep -Fxq 'apply-system-settings.sh boot' "$DRIVER_TRACE"
