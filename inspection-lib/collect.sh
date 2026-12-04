@@ -103,8 +103,26 @@ network_view() {
 }
 rdma_view() { awk '{print} END {if (!NR) print "RDMA 링크 없음"}'; }
 pci_other_view() {
-    awk '!/\[(03|02|0104)[[:xdigit:]]*\]:/ {print; found=1}
-         END {if (!found) print "기타 PCI 장치 없음"}'
+    awk '
+        match($0,/\[[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\]:[[:space:]]*/) {
+            code=tolower(substr($0,RSTART+1,4))
+            device=substr($0,RSTART+RLENGTH)
+            label=tolower(device)
+            type=""
+            if (code=="0604" && label ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[0-9]+/)
+                type="PCIe 스위치"
+            else if (code=="0207" || (code ~ /^02/ && label ~ /infiniband/))
+                type="InfiniBand"
+            else if (code=="0200" && label ~ /connectx|\[15b3:[[:xdigit:]]+\]/)
+                type="RDMA NIC"
+            else if (code=="0104") type="RAID"
+            else if (code=="0107") type="SAS HBA"
+            if (type!="") {
+                if (!found++) print "분류 | PCI 주소 | 장치"
+                print type " | " $1 " | " device
+            }
+        }
+        END {if (!found) print "검수 대상 PCIe 스위치·InfiniBand/RDMA NIC·RAID/SAS HBA 없음"}'
 }
 psu_view() { awk -F'|' 'tolower($1) ~ /psu|power supply|fan/'; }
 grub_view() { awk '/^(GRUB_CMDLINE|BOOT_IMAGE=|root=|args=)|(^|[[:space:]])iommu=pt([[:space:]]|$)/'; }
