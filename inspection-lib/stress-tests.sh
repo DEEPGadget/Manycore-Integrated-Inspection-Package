@@ -174,7 +174,7 @@ run_burnin() {
     local work="$run_dir/burnin" burn_pid cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
     local burn_output_fd burn_output_pid
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
-    local profile='CPU + RAM + GPU' disk_result='--nvme-burn 미지정' mem_result=0 ram_plan
+    local profile='CPU + RAM + GPU' disk_result='생략' mem_result=0 ram_plan
     local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads thermal_watchers=() burn_args=(--skip-version-check)
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
@@ -377,7 +377,13 @@ run_stress_tests() {
     local thermal_abort=0 burn_ran=0 item
     local -a mem=()
     if (( ! ${nvme_burn:-0} )); then
-        write_result 27_disk_test not_collected 'NVMe 동시 부하 생략 · --nvme-burn 미지정'
+        if [[ ${nvme_mode:-auto} == off ]]; then
+            write_result 27_disk_test not_collected 'NVMe 동시 부하 생략 · --no-nvme-burn'
+        elif [[ $inspection_type == new && $burning == on ]] && (( ! gpu_only && ! burn_only )); then
+            write_result 27_disk_test not_collected '시험 가능한 NVMe 동시 부하 대상 없음'
+        else
+            write_result 27_disk_test not_collected '이 검수 모드에서 NVMe 동시 부하 생략'
+        fi
     fi
     if (( ${gpu_only:-0} )); then
         run_burnin

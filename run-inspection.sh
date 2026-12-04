@@ -45,7 +45,8 @@ usage() {
 시험 [start / collect --run-tests / step tests]
   --inspection-type TYPE  new | add | rma | other (기본 new)
                           GPU 버닝은 CPU·RAM 동시 부하 포함
-  --nvme-burn             new 검수에서 시험 가능한 NVMe에 동시 부하 추가
+  --nvme-burn             new 검수의 NVMe 동시 부하 요청 (new 기본)
+  --no-nvme-burn          NVMe 동시 부하 생략
   --burning on|off        동시 버닝 설정 (기본 on)
   --gpus all|0,2          NVIDIA 버닝 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
@@ -75,7 +76,7 @@ burn_seconds=3600 test_seconds=300 nccl_gpus=4 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0
 gpu_temp_limit=75
 idle_seconds=60
-gpu_only=0 burn_only=0 nvme_burn=0
+gpu_only=0 burn_only=0 nvme_burn=0 nvme_mode=auto
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
@@ -124,7 +125,8 @@ parse_options() {
             --burn-only)
                 [[ $mode == step && $step_name == tests ]] || die '--burn-only는 step tests에서 사용할 수 있습니다.'
                 burn_only=1; shift; continue ;;
-            --nvme-burn) nvme_burn=1; shift; continue ;;
+            --nvme-burn) nvme_mode=on; shift; continue ;;
+            --no-nvme-burn) nvme_mode=off; shift; continue ;;
             --installed)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 installed=1; shift; continue ;;
@@ -250,7 +252,7 @@ validate_inspection_options() {
     case "$burning" in on|off) ;; *) die '--burning에 on 또는 off를 지정하세요.' ;; esac
     case "$inspection_type" in new|add|rma|other) ;; *) die '--inspection-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
     if (( gpu_only && burn_only )); then die '--gpu-only와 --burn-only는 함께 사용할 수 없습니다.'; fi
-    if (( nvme_burn )); then
+    if [[ $nvme_mode == on ]]; then
         [[ $inspection_type == new && $burning == on && $gpu_only == 0 ]] ||
             die '--nvme-burn은 new 검수의 동시 버닝에서 사용할 수 있습니다.'
     fi

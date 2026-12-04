@@ -9,7 +9,10 @@ record_accelerators() {
 save_options() {
     local -a flags=()
     if (( run_tests )); then flags+=(--run-tests); fi
-    if (( nvme_burn )); then flags+=(--nvme-burn); fi
+    case "$nvme_mode" in
+        on) flags+=(--nvme-burn) ;;
+        off) flags+=(--no-nvme-burn) ;;
+    esac
     if (( installed )); then flags+=(--installed); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
@@ -137,7 +140,6 @@ prepare_tests() {
         required+=(nvidia-smi)
         if [[ $burning == on ]]; then required+=(sensors); fi
     fi
-    if (( ${nvme_burn:-0} )); then required+=(fio); fi
     for tool in "${required[@]}"; do have "$tool" || missing+=("$tool"); done
     if (( ${#missing[@]} )); then
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
@@ -162,13 +164,17 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error 'RAM 시험에 사용할 메모리 여유를 확인할 수 없습니다.'
         return 1
     fi
-    if (( ${nvme_burn:-0} )); then
-        if ! has_accelerator nvidia; then
-            write_result "${prepare_item:-00_prepare}" error '--nvme-burn에는 NVIDIA 동시 버닝이 필요합니다.'
-            return 1
-        fi
-        if ! select_nvme_burn_mounts; then
-            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 사용할 마운트가 없습니다. 쓰기 권한과 가용 공간 2 GiB 이상을 확인하세요.'
+    nvme_burn=0
+    if [[ $inspection_type == new && $burning == on && $nvme_mode != off ]] &&
+        { (( ! burn_only )) || [[ $nvme_mode == on ]]; }; then
+        if has_accelerator nvidia && select_nvme_burn_mounts; then
+            if ! have fio; then
+                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
+                return 1
+            fi
+            nvme_burn=1
+        elif [[ $nvme_mode == on ]]; then
+            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝 대상 또는 NVIDIA 동시 부하 환경을 확인할 수 없습니다.'
             return 1
         fi
     fi

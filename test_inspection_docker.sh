@@ -385,7 +385,7 @@ grep -Fxq 'DIMM A1 Temp | 34 | 49' "$run_dir/25_burnin.log"
 grep -Fxq 'DIMM B1 Temp | 36.25 | 51.25' "$run_dir/25_burnin.log"
 if grep -Eq 'System Temp|DIMM C1 Temp|DIMM Voltage' "$run_dir/burnin/dimm-temperatures.tsv"; then exit 1; fi
 grep -q '종료 코드: 0' "$run_dir/26_memory_test.log"
-grep -Fq -- '--nvme-burn 미지정' "$run_dir/27_disk_test.log"
+grep -Fq '시험 가능한 NVMe 동시 부하 대상 없음' "$run_dir/27_disk_test.log"
 test ! -e "$run_dir/burnin/disk.json"
 test "$(grep -cF 'Avg bus bandwidth : 41' "$run_dir/28_nccl.log")" -eq 2
 grep -Fq '실제 통신 경로: SHM (1)' "$run_dir/28_nccl.log"

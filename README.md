@@ -21,7 +21,7 @@ bash run-inspection.sh initial --help
 bash run-inspection.sh initial --gpus 0,2
 ```
 
-신규 검수에서 NVMe 동시 부하를 추가하려면 `--inspection-type new --nvme-burn`을 지정합니다. 부팅 디스크를 제외하고, 쓰기 가능한 파일시스템에 마운트된 서로 다른 NVMe를 찾아 장치별 임시 파일로 동시에 시험합니다. `--scratch DIR`로 대상 마운트 경로 범위를 제한할 수 있습니다.
+신규 검수(`--inspection-type new`)는 GPU·CPU·RAM·NVMe를 기본으로 동시에 시험합니다. NVMe는 부팅 디스크를 제외하고 장비에서 찾은 개수만큼 실행합니다. 쓰기 가능한 마운트에서는 임시 파일로 읽기·쓰기 부하를 가하고, 그 외 장치는 읽기 전용으로 시험합니다. `--no-nvme-burn`은 NVMe 부하 생략, `--scratch DIR`는 쓰기 시험 대상 마운트 범위 제한에 사용합니다.
 
 ## 결과와 구성
 
