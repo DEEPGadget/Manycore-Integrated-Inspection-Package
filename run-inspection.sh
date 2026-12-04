@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests progress steps; do
+for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -185,7 +185,13 @@ run_workflow() {
     fi
     collect_final_logs_step
     update_manifest --arg at "$(timestamp)" '.finished_at = $at'
-    if (( ready )); then stage ready_for_review; else stage blocked; exit 2; fi
+    if (( ready )); then
+        stage ready_for_review
+        export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
+    else
+        stage blocked
+        exit 2
+    fi
 }
 
 check_root_path() {

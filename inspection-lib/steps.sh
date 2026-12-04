@@ -12,6 +12,7 @@ collect_hardware_step() {
     local dmesg_ok=true sel_ok=true
     stage baseline
     collect_baseline
+    capture_inspection_data_hardware
     run_command 30 "$run_dir/raw/dmesg-before.log" "$run_dir/raw/dmesg-before.stderr" \
         dmesg --color=never || dmesg_ok=false
     run_command 30 "$run_dir/raw/sel-before.log" "$run_dir/raw/sel-before.stderr" \
@@ -134,6 +135,9 @@ run_independent_step() {
     if (( rc )); then
         record_step_completion "$completed_step" error
         stage step_failed
+        if [[ $step == tests && -r $run_dir/06_memory.log ]]; then
+            export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
+        fi
         if [[ $step == tests && -r $run_dir/25_burnin.log ]]; then cat "$run_dir/25_burnin.log" >&2; fi
         return "$rc"
     fi
@@ -147,6 +151,9 @@ run_independent_step() {
         stage awaiting_reboot
     else
         stage step_complete
+    fi
+    if [[ $step != prepare && -r $run_dir/06_memory.log ]]; then
+        export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
     fi
     return "$rc"
 }

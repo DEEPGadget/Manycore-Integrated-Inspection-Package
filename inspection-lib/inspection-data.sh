@@ -1,0 +1,228 @@
+# Optional hardware evidence for the inspection data export.
+capture_inspection_data_hardware() {
+    local gen fields
+    run_command 30 "$run_dir/raw/data-board-cpu.log" "$run_dir/raw/data-board-cpu.stderr" dmidecode -t 0,2,4 || :
+    if ! has_accelerator nvidia; then return 0; fi
+    for gen in pcie.link.gen.gpucurrent pcie.link.gen.current; do
+        fields="index,name,serial,uuid,pci.bus_id,vbios_version,temperature.gpu,$gen,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,ecc.errors.uncorrected.aggregate.total"
+        if run_command 30 "$run_dir/raw/data-gpus.csv" "$run_dir/raw/data-gpus.stderr" \
+            nvidia-smi "--query-gpu=$fields" --format=csv,noheader && [[ -s $run_dir/raw/data-gpus.csv ]]; then break; fi
+    done
+    run_command 30 "$run_dir/raw/data-gpu-topo.txt" "$run_dir/raw/data-gpu-topo.stderr" nvidia-smi topo -m || :
+    run_command 30 "$run_dir/raw/data-nvlink.txt" "$run_dir/raw/data-nvlink.stderr" nvidia-smi nvlink -s || :
+}
+
+inspection_component_rows() {
+    local path="$run_dir/raw/data-board-cpu.log"
+    if [[ -s $path ]]; then
+        awk -F ': ' -v OFS='\t' '
+            function emit() {
+                if (kind=="CPU" && model!="" && status ~ /^Populated/) print kind,location,model,serial,""
+                if (kind=="Mainboard" && model!="") print kind,"Base Board",model,serial,""
+                model=location=status=serial=""
+            }
+            /^Processor Information$/ {emit();kind="CPU";next}
+            /^Base Board Information$/ {emit();kind="Mainboard";next}
+            /^Handle / {emit();kind="";next}
+            /^[[:space:]]+Socket Designation:/ {location=$2}
+            /^[[:space:]]+Version:/ && kind=="CPU" {model=$2}
+            /^[[:space:]]+Product Name:/ && kind=="Mainboard" {model=$2}
+            /^[[:space:]]+Status:/ {status=$2}
+            /^[[:space:]]+Serial Number:/ {serial=$2}
+            END{emit()}' "$path"
+    fi
+    if [[ -s $run_dir/raw/06_memory.log ]]; then
+        awk -F ': ' -v OFS='\t' '
+            function emit() {
+                if (size ~ /^[0-9]+ [MG]B$/) print "DIMM", (bank=="" ? slot : bank " / " slot), size " " vendor " " part, sn, speed
+                slot=bank=size=vendor=part=sn=speed=""
+            }
+            /^Memory Device$/ {emit()}
+            /^[[:space:]]+Locator:/ {slot=$2}
+            /^[[:space:]]+Bank Locator:/ {bank=$2}
+            /^[[:space:]]+Size:/ {size=$2}
+            /^[[:space:]]+Manufacturer:/ {vendor=$2}
+            /^[[:space:]]+Part Number:/ {part=$2}
+            /^[[:space:]]+Serial Number:/ {sn=$2}
+            /^[[:space:]]+Configured Memory Speed:/ {speed=$2}
+            END{emit()}' "$run_dir/raw/06_memory.log"
+    fi
+    if [[ -s $run_dir/raw/07_storage.log ]]; then
+        jq -r '.blockdevices[] | select(.type=="disk") |
+            ["Storage",.name,(.model // "-"),(.serial // ""),(.size|tostring)] | join("\t")' "$run_dir/raw/07_storage.log" 2>/dev/null || :
+    fi
+    if [[ -s $run_dir/raw/data-gpus.csv ]]; then
+        awk -F ',[[:space:]]*' -v OFS='\t' '$1 ~ /^[0-9]+$/ && NF==12 {print "GPU",$5,$2,$3,""}' "$run_dir/raw/data-gpus.csv"
+    fi
+    if [[ -s $run_dir/10_other_pci.log ]]; then
+        awk -F '[[:blank:]]+[|][[:blank:]]+' -v OFS='\t' '
+            {sub(/[[:blank:]]+$/,"",$1); sub(/^[[:blank:]]+/,"",$3)}
+            $1=="PCIe 스위치" {print "PCIe",$2,$3,"",""}
+            $1=="InfiniBand" {print "InfiniBand",$2,$3,"",""}
+            $1=="RDMA NIC" {print "NIC",$2,$3,"",""}
+            $1=="RAID" {print "RAID",$2,$3,"",""}
+            $1=="SAS HBA" {print "HBA",$2,$3,"",""}' "$run_dir/10_other_pci.log"
+    fi
+}
+
+inspection_sections() {
+    local measured=$1 title item path
+    if (( ! measured )); then printf '측정 조건 · --no-load (유휴)\n'; fi
+    if [[ -s $run_dir/raw/data-board-cpu.log ]]; then
+        printf '\n▌시스템 / 메인보드\n'
+        awk -F ': ' '
+            /^Handle / {section=""}
+            /^BIOS Information$/ {section="BIOS"}
+            /^Base Board Information$/ {section="board"}
+            /^[[:space:]]+Version:/ && section=="BIOS" {print "   BIOS  " $2}
+            /^[[:space:]]+Product Name:/ && section=="board" {print "   메인보드  " $2}
+            /^[[:space:]]+Serial Number:/ && section=="board" {print "   보드 S/N  " $2}
+        ' "$run_dir/raw/data-board-cpu.log"
+    fi
+    while IFS=$'\t' read -r title item; do
+        path="$run_dir/$item.log"
+        [[ -r $path ]] || continue
+        printf '\n▌%s\n' "$title"
+        if [[ $item == 05_cpu && -s $run_dir/raw/05_cpu.log ]]; then
+            awk -F: '{sub(/^[[:space:]]+/,"",$2)}
+                $1=="Socket(s)" {print "   Socket  " $2}
+                $1=="Core(s) per socket" {print "   Core/Socket  " $2}
+                $1=="CPU(s)" {print "   Total Thread  " $2}
+                $1=="CPU max MHz" {print "   Max MHz  " $2}' "$run_dir/raw/05_cpu.log"
+        fi
+        if [[ $item == 08_gpu ]]; then
+            sed -nE 's/.*(KMD|Driver) Version:[[:space:]]*([0-9.]+).*/   Driver  \2/p' "$path"
+        fi
+        if [[ $item == 06_memory && -s $run_dir/raw/06_memory.log ]]; then
+            awk '/^[[:space:]]+Size: [0-9]+ [MG]B$/ {
+                total+=$2*($3=="GB" ? 1024 : 1)
+            } END {if(total) printf "   Total  %g GB\n",total/1024}' "$run_dir/raw/06_memory.log"
+        fi
+        if [[ $item == 12_pcie ]]; then
+            awk -F '[[:blank:]]+[|][[:blank:]]+' '
+                BEGIN {n=split("2.5 5 8 16 32 64 128",speed," ")}
+                NF==7 && $1 ~ /^[0-9]+$/ && $2 ~ /^[[:xdigit:]:]+\.[0-7]$/ &&
+                    ($4 in speed) && ($5 in speed) && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ {
+                    sub(/^00000000:/,"0000:",$2)
+                    printf "%s  3D controller  Speed %sGT/s, Width x%s  Speed %sGT/s, Width x%s\n",$2,speed[$4],$6,speed[$5],$7
+                }' "$path"
+        fi
+        if [[ $item == 13_network ]]; then
+            awk -F '[[:blank:]]+[|][[:blank:]]+' 'tolower($2)=="up" {print "   " $1 " up " $3}' "$path"
+        fi
+        cat -- "$path"
+    done <<'SECTIONS'
+CPU 정보	05_cpu
+Memory 정보	06_memory
+Storage 정보	07_storage
+GPU 정보	08_gpu
+InfiniBand	09_infiniband
+기타 추가 부품 (GPU·NIC·RAID·IB 제외 PCIe 장치)	10_other_pci
+RAID 볼륨 상태	11_raid_status
+PCIe 연결 상태	12_pcie
+Network 상태	13_network
+USB 포트 상태	14_usb
+PSU 상태	15_psu
+SECTIONS
+}
+
+inspection_sensor_csv() {
+    [[ -s $run_dir/burnin/gadget-burn.csv ]] || return 0
+    LC_ALL=C awk -F, '
+        /^#/ {next}
+        /^timestamp,/ {
+            for(i=1;i<=NF;i++) col[$i]=i
+            if(!("gpu_id" in col && "elapsed_sec" in col && "util_pct" in col && "temp_edge_c" in col)) exit
+            next
+        }
+        ("gpu_id" in col) && $(col["gpu_id"]) ~ /^[0-9]+$/ && $(col["elapsed_sec"]) ~ /^[0-9]+$/ {
+            gpu=$(col["gpu_id"]); t=$(col["elapsed_sec"])
+            if(!(gpu in seen)) {seen[gpu]=1; devices[++n]=gpu}
+            if(!(t in samples)) {samples[t]=1; times[++len]=t}
+            util[t,gpu]=$(col["util_pct"])
+            temp[t,gpu]=$(col["temp_edge_c"])
+            if ("throttle" in col) {
+                value=$(col["throttle"])
+                if (value=="none") throttle[t,gpu]=0
+                else if (value=="thermal" || value=="power") throttle[t,gpu]=1
+            }
+        }
+        END {
+            if(!n) exit
+            printf "Elapsed(s)"
+            for(i=1;i<=n;i++) {
+                printf ",GPU%s_Util(%%),GPU%s_Temp(C)", devices[i], devices[i]
+                if ("throttle" in col) printf ",GPU%s_Throttle",devices[i]
+            }
+            printf "\n"
+            for(j=1;j<=len;j++) {
+                t=times[j]; printf "%s",t
+                for(i=1;i<=n;i++) {
+                    printf ",%s,%s", util[t,devices[i]],temp[t,devices[i]]
+                    if ("throttle" in col) printf ",%s",throttle[t,devices[i]]
+                }
+                printf "\n"
+            }
+        }' "$run_dir/burnin/gadget-burn.csv"
+}
+
+export_inspection_data() (
+    local file
+    work=$(mktemp -d -- "$run_dir/.inspection-data.XXXXXXXX") || return
+    trap 'rm -rf -- "$work"' EXIT
+    {
+        printf 'category,location,item,serial,note\n'
+        inspection_component_rows | jq -Rr '
+            split("\t") | select(length==5)
+            | if (.[3] | test("^(unknown|not specified|not available|none|n/a|\\[n/a\\])$"; "i"))
+              then .[3]="" else . end | @csv'
+    } > "$work/serials" || return
+    inspection_sensor_csv > "$work/sensors" || return
+    if [[ -s $work/sensors ]]; then
+        inspection_sections 1 > "$work/report" || return
+    else
+        inspection_sections 0 > "$work/report" || return
+    fi
+    : > "$work/burn"
+    if [[ -r $run_dir/burnin/burn.log ]]; then cat -- "$run_dir/burnin/burn.log" > "$work/burn"; fi
+    for file in gpus.csv gpu-topo.txt nvlink.txt; do
+        if [[ -r $run_dir/raw/data-$file ]]; then
+            cat -- "$run_dir/raw/data-$file" > "$work/$file"
+        else
+            : > "$work/$file"
+        fi
+    done
+    jq --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
+        --rawfile sensor_csv "$work/sensors" --rawfile burn_log "$work/burn" \
+        --rawfile gpu_detail_csv "$work/gpus.csv" --rawfile nvlink_topo "$work/gpu-topo.txt" \
+        --rawfile nvlink_status "$work/nvlink.txt" '
+        {serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
+         gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
+         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 else null end),
+         inspection:{serial,case_id,hostname,started_at,finished_at,stage,items}}
+        ' "$manifest" > "$work/inspection-data.json" || return
+    mv -fT -- "$work/inspection-data.json" "$run_dir/inspection-data.json"
+)
+
+# File layout read by the existing hardware inspection client.
+write_functest_files() (
+    local data=$1 destination=$2 spec key file
+    stage=$(as_manycore_operator mktemp -d -- "${destination%/*}/.functest-export.XXXXXXXX") || return
+    trap 'rm -rf -- "$stage"' EXIT
+    jq -e '(.serials_csv | type=="string" and length>0) and (.inspect_log | type=="string" and length>0)' \
+        "$data" >/dev/null || return
+    as_manycore_operator mkdir -p -- "$stage/hw" "$stage/gpu" || return
+    for spec in serials_csv:hw/serials.csv inspect_log:hw/inspect.log gpu_detail_csv:gpu/gpu_list.csv \
+        nvlink_topo:gpu/topo.txt nvlink_status:gpu/nvlink_status.txt; do
+        key=${spec%%:*}; file=${spec#*:}
+        jq -j --arg key "$key" '.[$key] // ""' "$data" |
+            as_manycore_operator tee -- "$stage/$file" >/dev/null || return
+    done
+    if jq -e '.sensor_csv!="" or .burn_log!=""' "$data" >/dev/null; then
+        as_manycore_operator mkdir -- "$stage/burnin_result" || return
+        jq -j '.sensor_csv' "$data" | as_manycore_operator tee -- "$stage/burnin_result/GPU_CPU_samples.csv" >/dev/null || return
+        jq -j '.burn_log' "$data" | as_manycore_operator tee -- "$stage/burnin_result/gadget_burn.log" >/dev/null || return
+    fi
+    as_manycore_operator mv -nT -- "$stage" "$destination" || return
+    [[ ! -e $stage ]]
+)

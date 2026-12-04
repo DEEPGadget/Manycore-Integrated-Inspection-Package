@@ -3,6 +3,8 @@
 /result/
 /results/
 /build/
+/functest_*/
+/.functest-export.*/
 
 # Distribution files
 /manycore-sw-inspection-*.tar.gz
