@@ -31,7 +31,7 @@ usage() {
   --sn SN, --serial SN   장비 시리얼 (start / step 기본값은 SMBIOS 값)
   --case-id ID           검수 ID (start / step 기본값은 호스트명과 실행 시각)
   --os-context MODE      shipping | test-ssd | test | unknown
-  --output DIR           결과 폴더 (기본 ~/manycore-sw-inspection/result)
+  --output DIR           결과 폴더 (기본 체크아웃의 result/)
   --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
@@ -40,7 +40,7 @@ usage() {
   --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
   --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
   --setup FILE           설치 스크립트 (기본 setup/setup-inspection.sh)
-  --setup-workdir DIR    빌드·도구 경로 (기본 ~/manycore-sw-inspection/build)
+  --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
 시험 [start / collect --run-tests / step tests]
   --inspection-type TYPE  new | add | rma | other (기본 new)

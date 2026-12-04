@@ -1,19 +1,15 @@
 manycore_storage_paths() {
-    local account_home=${HOME:-} login
+    local storage_root=${MANYCORE_STORAGE_ROOT:-} login
     manycore_operator= manycore_operator_uid= manycore_operator_gid=
     if (( EUID == 0 )) && [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
         login=$(getent passwd "$SUDO_USER") || return
-        IFS=: read -r manycore_operator _ manycore_operator_uid manycore_operator_gid _ account_home _ <<< "$login"
+        IFS=: read -r manycore_operator _ manycore_operator_uid manycore_operator_gid _ _ _ <<< "$login"
         [[ $manycore_operator_uid =~ ^[1-9][0-9]*$ && $manycore_operator_gid =~ ^[0-9]+$ ]] || return 1
     fi
-    if [[ -z ${MANYCORE_STORAGE_ROOT:-} ]]; then
-        if [[ -z $account_home ]]; then
-            login=$(getent passwd "$EUID") || return
-            IFS=: read -r _ _ _ _ _ account_home _ <<< "$login"
-        fi
-        [[ $account_home == /* ]] || return 1
+    if [[ -z $storage_root ]]; then
+        storage_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P) || return
     fi
-    manycore_storage_root=$(realpath -m -- "${MANYCORE_STORAGE_ROOT:-"$account_home/manycore-sw-inspection"}") || return
+    manycore_storage_root=$(realpath -m -- "$storage_root") || return
     manycore_build_dir="$manycore_storage_root/build"
     manycore_result_dir="$manycore_storage_root/result"
     manycore_logs_dir="$manycore_storage_root/logs"

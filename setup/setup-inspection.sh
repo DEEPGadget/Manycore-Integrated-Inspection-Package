@@ -10,7 +10,7 @@ usage() {
     printf 'Use latest in either position to select that version automatically.\n'
     printf 'Requires configured OS and NVIDIA repositories. On unsubscribed RHEL use local OS repositories.\n'
     printf 'Detects PCI accelerators and installs matching drivers, then clones inspection projects.\n'
-    printf 'Logs are saved under ~/manycore-sw-inspection/logs.\n'
+    printf 'Logs are saved under the checkout’s logs/ directory by default.\n'
 }
 
 reboot_after_setup=1

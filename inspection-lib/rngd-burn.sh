@@ -140,7 +140,7 @@ Usage: bash inspection-lib/rngd-burn.sh [--chips all|N] [--seconds N] [--output 
 
 Runs only the Furiosa RNGD workload. Defaults to all detected chips for 3600 seconds.
 Requires an active Furiosa driver, furiosa-smi, and a build prepared by setup/build-rngd-burn.sh.
-Results are saved under ~/manycore-sw-inspection/result by default.
+Results are saved under the checkout's result/ directory by default.
 EOF
 }
 

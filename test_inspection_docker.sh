@@ -441,13 +441,14 @@ cp "$base/bin/setup-inspection.sh" /work/setup/build-rngd-burn.sh "$base/default
 ln -s /usr/local/cuda-13.0 /usr/local/cuda
 chmod 755 "$base"
 useradd --create-home --home-dir "$base/operator home" inspection-operator
+chown inspection-operator "$base/default-bundle"
 wait_status=0
 (
     cd "$base/no-args"
     MANYCORE_STORAGE_ROOT= SUDO_USER=inspection-operator HOME=/root bash "$base/default-bundle/run-inspection.sh"
 ) || wait_status=$?
 test "$wait_status" -eq 3
-default_root="$base/operator home/manycore-sw-inspection"
+default_root="$base/default-bundle"
 default_manifest=$(find "$default_root/result" -name manifest.json)
 test -f "$default_manifest"
 test ! -d "$base/operator home/fio-test"

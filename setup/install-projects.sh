@@ -9,7 +9,7 @@ usage() {
     printf 'Projects: deepgadget-log-grabber, gadgetini, gadget-burn, Check_server_information, gpu-burn.\n'
     printf 'By default, installs system dependencies and checks out Git bundles from mirror/.\n'
     printf 'Use --packages-only for common inspection packages or --clone-only to clone directly from GitHub.\n'
-    printf 'Installs projects under ~/manycore-sw-inspection/build/projects by default.\n'
+    printf 'Installs projects under the checkout’s build/projects/ directory by default.\n'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 

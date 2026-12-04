@@ -25,9 +25,9 @@ bash run-inspection.sh initial --gpus 0,2
 
 ## 결과와 구성
 
-- `~/manycore-sw-inspection/result/inspection_<S/N>/`에 본 검수 결과를 저장합니다.
-- `~/manycore-sw-inspection/result/initial/<날짜>/<시각>/`에 초기검수 결과와 `serial.txt`를 저장합니다.
-- `~/manycore-sw-inspection/logs/`에는 실행 로그, `~/manycore-sw-inspection/build/`에는 내려받은 도구와 빌드 결과가 쌓입니다.
+- 체크아웃의 `result/inspection_<S/N>/`에 본 검수 결과를 저장합니다.
+- 체크아웃의 `result/initial/<날짜>/<시각>/`에 초기검수 결과와 `serial.txt`를 저장합니다.
+- 체크아웃의 `logs/`에는 실행 로그, `build/`에는 내려받은 도구와 빌드 결과가 쌓입니다. 별도 위치에 보관하려면 `MANYCORE_STORAGE_ROOT`를 지정합니다.
 - `setup/`은 설치 스크립트, `inspection-lib/`는 검수 단계와 로그 수집 코드입니다. `migrate-packages.sh --help`에서 패키지 마이그레이션 명령을 확인할 수 있습니다.
 
 ## 모의 테스트
