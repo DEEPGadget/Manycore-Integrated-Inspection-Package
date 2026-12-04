@@ -231,6 +231,9 @@ collect_baseline() {
             printf "\n"
             timeout 8 snap refresh --time || :
         fi' bash "$props"
+    if [[ $inspection_type == software ]]; then
+        capture 33_system_versions cat 65 bash "$script_dir/inspection-lib/system-versions.sh" "$cuda"
+    fi
     if has_accelerator nvidia; then
         gpu_capture 24_persistence persistence_view index,persistence_mode
     else

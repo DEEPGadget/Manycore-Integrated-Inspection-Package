@@ -16,7 +16,7 @@ declare -A titles=(
     [25_burnin]="동시 부하 (Burn-In)" [26_memory_test]="Memory Stress Test"
     [27_disk_test]="Disk Stress Test" [28_nccl]="Multi-GPU NCCL Test"
     [29_raid_events]="RAID 이벤트" [30_dmesg]="OS Log" [31_sel]="IPMI SEL"
-    [32_log_bundle]="전체 로그"
+    [32_log_bundle]="전체 로그" [33_system_versions]="OS 및 주요 패키지 버전"
 )
 active=()
 scratch_runs=()
@@ -109,6 +109,7 @@ init_results() {
     if [[ ${host,,} == test-ssd ]]; then os_context=test-ssd; fi
     {
         for item in "${!titles[@]}"; do
+            if [[ $inspection_type != software && $item == 33_system_versions ]]; then continue; fi
             printf '%s\t%s\n' "$item" "${titles[$item]}"
         done
     } | jq -Rn --arg case "$case_id" --arg serial "$serial" --arg host "$host" \
@@ -159,8 +160,9 @@ write_result() {
     } > "$run_dir/.$id.tmp"
     mv -f -- "$run_dir/.$id.tmp" "$run_dir/$id.log"
     update_manifest --arg id "$id" --arg status "$status" --arg stamp "$stamp" --arg raw "$raw" \
-        --argjson attachments "$attachments" \
-        '.items[$id] += {status:$status, log:($id+".log"),
+        --arg title "${titles[$id]}" --argjson attachments "$attachments" \
+        '.items[$id].title //= $title
+        | .items[$id] += {status:$status, log:($id+".log"),
           raw:(if $raw == "" then null else $raw end), collected_at:$stamp}
         | if $attachments == null then . else .items[$id].attachments = $attachments end'
 }

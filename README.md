@@ -48,6 +48,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - 체크아웃의 `result/initial/<날짜>/<시각>/`에 초기검수 결과와 `serial.txt`를 저장합니다.
 - 체크아웃의 `logs/`에는 실행 로그, `build/`에는 내려받은 도구와 빌드 결과가 쌓입니다. 별도 위치에 보관하려면 `MANYCORE_STORAGE_ROOT`를 지정합니다.
 - `25_burnin.log`는 버닝 요약, `burnin/burn.log`는 줄바꿈을 정리한 GPU 로그입니다. 화면의 제어문자까지 포함한 원본은 `burnin/burn.terminal.log`에 저장합니다.
+- `software/33_system_versions.log`에서 OS 배포판, 실행 중인 커널, Python, Docker 및 설치된 가속기 도구의 버전을 한 화면에서 확인할 수 있습니다. 전체 패키지 목록은 `software/attachments/installed-packages.tsv`에 저장합니다.
 - `inspection-data.json`에는 하드웨어 검수의 부품 목록, 로그 구획, GPU 상세 및 버닝 센서 기록을 함께 저장합니다. 장비 정보나 시험 결과를 수집하지 못한 필드는 빈 값으로 남깁니다.
 - 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. `--burn --time N`을 지정하면 같은 검수 건에서 버닝도 수집합니다.
 - `setup/`은 설치 스크립트, `inspection-lib/`는 검수 단계와 로그 수집 코드입니다. `migrate-packages.sh --help`에서 패키지 마이그레이션 명령을 확인할 수 있습니다.

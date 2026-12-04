@@ -261,7 +261,7 @@ verify_files() {
     started_at=$(jq -er '.started_at' "$1")
     context=$(jq -er '.os_context' "$1")
     folder=$(dirname "$1")
-    jq -e '(.items|length)==33 and (has("decision")|not)' "$1" >/dev/null
+    jq -e '(.items|length)==34 and .items["33_system_versions"].status=="collected" and (has("decision")|not)' "$1" >/dev/null
     jq -r '.items[].log' "$1" | while IFS= read -r file; do
         test -f "$folder/$file" || exit 1
         test "$(sed -n '1p' "$folder/$file")" = "검수 시작 시각: $started_at" || exit 1
@@ -522,6 +522,9 @@ bash /work/run-inspection.sh --inspection-type hardware --release-type rma --cas
 jq -e '.case_id=="hw" and .inspection_type=="hardware" and .release_type=="rma" and .burning=="off"' \
     "$case_dir/hardware/manifest.json"
 test -r "$case_dir/hardware/hw/serials.csv"
+jq -e '.items | has("33_system_versions") | not' "$case_dir/hardware/manifest.json"
+grep -Eq '^OS 배포판[[:blank:]]+\|[[:blank:]]+Ubuntu' "$case_dir/software/33_system_versions.log"
+grep -Eq '^Python 3[[:blank:]]+\|[[:blank:]]+미설치$' "$case_dir/software/33_system_versions.log"
 test -L "$case_dir/software"
 test "$(find -P "$case_dir/raw" -type f -name manifest.json | wc -l)" -eq 3
 jq -e '.hardware.case_id=="hw" and .software.case_id=="second"
