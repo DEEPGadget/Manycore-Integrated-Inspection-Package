@@ -11,9 +11,9 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 ```
 
-같은 S/N으로 하드웨어 검수와 소프트웨어 검수를 각각 실행합니다. `--inspection-type`의 기본값은 `software`입니다. 하드웨어 검수는 설치 없이 장비 정보를 수집하며, 부하가 필요하면 `--burning`으로 지정합니다. `--release-type`은 `new`, `add`, `rma`, `other` 중에서 선택하며 기본값은 `new`입니다.
+같은 S/N으로 하드웨어 검수와 소프트웨어 검수를 각각 실행합니다. `--inspection-type`의 기본값은 `software`입니다. 하드웨어 검수는 설치·버닝·NCCL을 생략하고 장비 정보를 수집합니다. `--release-type`은 `new`, `add`, `rma`, `other` 중에서 선택하며 기본값은 `new`입니다.
 
-소프트웨어 검수는 설치 후 바로 검수를 시작합니다. 커널 모듈이 변경됐거나 부팅 설정을 적용하려면 재부팅이 필요한 경우, 재부팅 후 같은 명령으로 검수를 이어갑니다. `step prepare`, `step baseline`, `step tests`, `step logs`로 한 단계씩 실행할 수도 있습니다.
+소프트웨어 검수는 서버의 설치 조건을 확인하고 이미 준비된 환경을 재사용합니다. S/N, 버닝 시간, GPU 선택 등 검수 옵션을 바꿔도 같은 설치 상태를 사용합니다. 소프트웨어 NEW 검수에서 드라이버·CUDA 설치 조건을 바꾸거나 `step prepare`를 실행하면 설치를 다시 진행합니다. ADD·RMA·OTHER는 설치를 자동으로 건너뜁니다. 재부팅이 필요한 경우 같은 장비의 명령을 다시 실행해 이어갈 수 있으며, 재실행에 추가한 시험 옵션을 반영합니다. `step prepare`, `step baseline`, `step tests`, `step logs`로 한 단계씩 실행할 수도 있습니다.
 
 준비가 끝난 장비는 `bash run-inspection.sh --skip-install --sn SN001`로 바로 검수할 수 있습니다. 설치·빌드·부하 시험·진단 수집의 진행 로그는 터미널에 표시됩니다.
 
@@ -26,11 +26,15 @@ bash run-inspection.sh initial --gpus 0,2
 
 동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형과 초기검수는 `no-disk`입니다. NVMe는 부팅 디스크와 중복 장치를 제외합니다. 쓰기 가능한 마운트는 임시 파일로 읽기·쓰기를 시험하고, 나머지 NVMe는 읽기 전용으로 시험합니다. `--scratch DIR`로 마운트 경로 범위를 제한할 수 있습니다.
 
-`--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 선택 GPU가 2장 이상일 때 실행합니다. `cpu-only`와 초기검수는 NCCL을 생략합니다.
+`--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 소프트웨어 검수에서 NVIDIA GPU를 2장 이상 선택했을 때 실행합니다. 하드웨어 검수, `cpu-only`, 초기검수는 NCCL을 생략합니다.
+
+소프트웨어 검수 준비 단계는 `build/nccl-tests/cuda-<버전>/` 아래에 정확한 `nvcc` 버전과 NCCL 패키지 버전에 맞는 `all_reduce_perf`를 저장합니다. 같은 조합을 다시 만나면 해당 빌드를 재사용합니다. 설치 생략, 단계별 시험, 재부팅 후 재개에서도 같은 조합을 찾고, 캐시가 비어 있으면 이미 설치된 CUDA와 NCCL 패키지로 최초 빌드를 시도합니다.
 
 ## Docker와 StorCLI 설치
 
 소프트웨어 검수의 `setup/setup-inspection.sh`는 가속기 드라이버 설치 후 Docker를 준비합니다. NVIDIA GPU 장비에는 NVIDIA Container Toolkit을 설치하고 Docker 런타임을 등록합니다. 컨테이너 CUDA 버전은 이미지 태그로 선택하고, 호스트 NVIDIA 드라이버가 해당 버전을 지원해야 합니다.
+
+Gadgetini 설치 스크립트를 실행할 때마다 GitHub에서 새 소스를 내려받아 호스트 수집기를 설치합니다.
 
 Broadcom/LSI MegaRAID 장비에서는 StorCLI도 설치합니다. 기본 Broadcom 패키지는 `007.2705.0000.0000`이며 컨트롤러에 다른 버전이 필요하면 공식 배포 파일을 지정할 수 있습니다.
 
@@ -58,7 +62,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - Ubuntu 계열 기본 패키지, Vim·sudo 등 기본 도구, stress·IPMItool 등 검수용 패키지는 기준 목록이나 검수 설치 이력과 관계없이 추가 목록에서 제외합니다. OS 설치 기록이 없으면 나머지 수동 설치 후보만 표시합니다. OS 기본 이미지에서 `bash migrate-packages.sh export > os-baseline.tsv`로 내보낸 목록을 `MANYCORE_OS_BASELINE`에 지정하면 같은 배포판·버전에서 비교 기준으로 사용합니다. 실행 예시는 `sudo env MANYCORE_OS_BASELINE=/path/to/os-baseline.tsv bash run-inspection.sh`입니다.
 - Log-Grabber는 `SKIP_TOOLS=1 bash deepgadget-log-grabber.sh log-grabber`로 실행합니다. `32_log_bundle.log`에 아카이브 실패 사유가 표시되고, 상세 실행 기록은 `raw/32_log_bundle.log`에 저장됩니다.
 - `inspection-data.json`에는 하드웨어 검수의 부품 목록, 로그 구획, GPU 상세 및 버닝 센서 기록을 함께 저장합니다. 장비 정보나 시험 결과를 수집하지 못한 필드는 빈 값으로 남깁니다.
-- 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. `--burn --time N`을 지정하면 같은 검수 건에서 버닝도 수집합니다.
+- 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. 기존 `--burn --time N` 호출도 장비 수집만 실행합니다.
 - `setup/`은 설치 스크립트, `inspection-lib/`는 검수 단계와 로그 수집 코드입니다. `migrate-packages.sh --help`에서 패키지 마이그레이션 명령을 확인할 수 있습니다.
 
 ## 모의 테스트

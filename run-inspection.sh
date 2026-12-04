@@ -38,14 +38,14 @@ usage() {
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
 설치 [start / step prepare]
-  --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용)
+  --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용, HW·NEW 외에는 자동)
   --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
   --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
   --setup FILE           설치 스크립트 (기본 setup/setup-inspection.sh)
   --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
 시험 [start / collect --run-tests / step tests]
-  하드웨어 검수는 기본 장비 수집만 실행. 부하가 필요하면 --burning으로 지정.
+  하드웨어 검수는 장비 수집만 실행. 버닝과 NCCL은 항상 꺼짐.
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
@@ -58,7 +58,7 @@ usage() {
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
 
-  collect --run-tests에서 NVIDIA NCCL 시험에 --nccl FILE 필요.
+  소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
   종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.
 EOF
@@ -67,7 +67,7 @@ die() { printf '%s\n' "$*" >&2; exit 2; }
 
 case_id= serial= os_context= output="$manycore_result_dir" scratch= result_group=
 driver= cuda= burnin= nccl= gadget_dir=
-rngd_tool_dir= inspection_build_dir=
+rngd_tool_dir=
 setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
@@ -171,8 +171,8 @@ require_jq() {
 
 run_workflow() {
     local ready=1 item
-    update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \
-        '.burning = $burning | .burn_gpus = $gpus'
+    update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" --arg release "$release_type" \
+        '.burning = $burning | .burn_gpus = $gpus | .release_type = $release'
     if record_accelerators; then
         prepare_tests || ready=0
     else
@@ -186,9 +186,12 @@ run_workflow() {
     else
         local reason='기본 수집 모드'
         (( ! run_tests )) || reason='시험 준비 오류'
-        for item in 25_burnin 26_memory_test 27_disk_test 28_nccl; do
+        if [[ $inspection_type == hardware ]]; then reason='하드웨어 검수에서 부하 시험 생략'; fi
+        for item in 25_burnin 26_memory_test 27_disk_test; do
             write_result "$item" not_collected "$reason"
         done
+        if [[ $inspection_type == hardware ]]; then reason='NCCL은 소프트웨어 검수에서 실행합니다.'; fi
+        write_result 28_nccl not_collected "$reason"
     fi
     if [[ $inspection_type == software ]]; then
         collect_final_logs_step
@@ -234,14 +237,56 @@ load_saved_options() {
     if [[ $burnin == "$setup_workdir/projects/prodtech_inspection/run-burnin.sh" ]]; then burnin=; fi
 }
 
+pending_setup_matches_request() {
+    local checkpoint="${1%/*}/.resume.json" option requested saved
+    shift
+    check_root_path "$checkpoint" || return 1
+    while (( $# )); do
+        option=$1
+        case "$option" in
+            --driver|--cuda|--setup|--setup-workdir)
+                requested=$2
+                if [[ $option == --setup || $option == --setup-workdir ]]; then
+                    requested=$(realpath -m -- "$requested") || return
+                fi
+                saved=$(jq -er --arg option "$option" '
+                    index($option) as $i | if $i==null then "" else .[$i+1] end
+                ' "$checkpoint") || return
+                if [[ $option == --driver && $requested == latest && -z $saved ]]; then saved=latest; fi
+                [[ $requested == "$saved" ]] || return 1
+                ;;
+            --skip-install|--run-tests|--no-reboot) shift; continue ;;
+        esac
+        shift 2
+    done
+}
+
+apply_resume_test_options() {
+    local requested_release= explicit_burning=0
+    local -a overrides=()
+    while (( $# )); do
+        case "$1" in
+            --burning) explicit_burning=1; overrides+=("$1" "$2") ;;
+            --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
+            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch)
+                overrides+=("$1" "$2") ;;
+            --skip-install|--run-tests|--no-reboot) shift; continue ;;
+        esac
+        shift 2
+    done
+    if (( ! explicit_burning )) && [[ -n $requested_release && $requested_release != "$release_type" ]]; then burning=; fi
+    if (( ${#overrides[@]} )); then parse_options "${overrides[@]}"; fi
+}
+
 resume() {
     local mode=resume
     (( EUID == 0 )) || die '검수 재개에는 관리자 권한이 필요합니다.'
     if grep -Eq '/manycore-inspection_[^/[:space:]]+\.service(/|$)' /proc/self/cgroup; then
         die '서버에 접속해 같은 검수 명령을 직접 다시 실행하세요.'
     fi
-    [[ $# == 1 && ${1##*/} == manifest.json && ! -L $1 ]] || die 'manifest.json 경로를 지정하세요.'
+    [[ $# -ge 1 && ${1##*/} == manifest.json && ! -L $1 ]] || die 'manifest.json 경로를 지정하세요.'
     local requested=$1 checkpoint
+    shift
     manifest=$(realpath -e -- "$requested") || die '검수 결과 목록을 찾을 수 없습니다.'
     run_dir=${manifest%/*}
     case_dir=$run_dir
@@ -266,7 +311,9 @@ resume() {
         exit 3
     fi
     load_saved_options "$checkpoint"
+    apply_resume_test_options "$@"
     validate_inspection_options
+    normalize_inspection_paths
     host=$(jq -r '.hostname' "$manifest")
     run_started_at=$(jq -er '.started_at' "$manifest")
     trap stop_run INT TERM
@@ -305,13 +352,16 @@ validate_inspection_options() {
     burning=${burning,,}
     inspection_type=${inspection_type,,}
     release_type=${release_type,,}
-    if (( skip_install )) && [[ -n $driver ]]; then
-        die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
-    fi
     case "$inspection_type" in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다. 출고 구분은 --release-type을 사용하세요.' ;; esac
     case "$release_type" in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    if [[ $inspection_type == hardware || $release_type != new ]]; then
+        skip_install=1
+    elif (( skip_install )) && [[ -n $driver ]]; then
+        die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
+    fi
     if [[ $inspection_type == hardware ]]; then
-        [[ -z $driver && -z $cuda && $step_name != prepare ]] || die '설치 옵션과 prepare는 소프트웨어 검수에서 사용하세요.'
+        burning=off
+        run_tests=0
     fi
     resolve_burn_profile
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
@@ -353,7 +403,7 @@ case "$mode" in
         shift
         run_initial_inspection "$@"
         exit ;;
-    resume) shift; require_jq; resume "$@"; exit ;;
+    resume) shift; [[ $# == 1 ]] || die 'manifest.json 경로를 지정하세요.'; require_jq; resume "$@"; exit ;;
     status) shift; require_jq; inspection_status "$@"; exit ;;
     step)
         step_name=${2:-}
@@ -387,9 +437,10 @@ fi
 if [[ $mode == start ]]; then
     saved_manifest=$(latest_inspection_manifest "$(result_directory)" "$inspection_type") || saved_manifest=
     if [[ -f $saved_manifest ]] &&
-        jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null; then
+        jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null &&
+        pending_setup_matches_request "$saved_manifest" "$@"; then
         printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
-        resume "$saved_manifest"
+        resume "$saved_manifest" "$@"
         exit
     fi
     if [[ $inspection_type == software ]] && (( ! skip_install )); then require_setup_workdir; fi

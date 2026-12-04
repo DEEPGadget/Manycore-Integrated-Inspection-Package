@@ -113,7 +113,7 @@ run_stage '[4/9] Installing Docker and the applicable GPU runtime' \
 run_stage '[5/9] Installing StorCLI on Broadcom RAID systems' \
     bash "$script_dir/install-storcli.sh" --if-detected </dev/null
 
-clone_args=(--clone-only deepgadget-log-grabber gadgetini)
+clone_args=(--clone-only deepgadget-log-grabber)
 if has_accelerator nvidia; then
     clone_args+=(gadget-burn)
 fi

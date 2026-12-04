@@ -87,6 +87,12 @@ run_independent_step() {
 
     case "$step" in
         prepare)
+            if (( skip_install )); then
+                write_result 00_prepare collected '검수 유형에 따라 설치 및 OS 설정 단계 생략'
+                record_step_completion prepare completed
+                stage step_complete
+                return 0
+            fi
             run_tests=1
             require_setup_workdir
             # Build paths from a previous installation belong to that build.
@@ -108,7 +114,7 @@ run_independent_step() {
                 printf '설치 후 서버를 재부팅한 다음 tests를 실행하세요.\n' >&2
                 return 3
             fi
-            run_tests=1
+            if [[ $inspection_type == software ]]; then run_tests=1; fi
             update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \
                 '.burning = $burning | .burn_gpus = $gpus'
             if (( burn_phase_only )); then completed_step=burn; fi

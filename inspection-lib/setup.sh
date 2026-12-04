@@ -34,16 +34,83 @@ disarm_resume() {
         fi
     fi
 }
-allocate_inspection_build_dir() {
-    [[ -n $inspection_build_dir ]] && return 0
-    ensure_manycore_dir "$manycore_storage_root" || return
-    ensure_manycore_dir "$manycore_build_dir" || return
-    ensure_manycore_dir "$manycore_build_dir/inspections" || return
-    local directory=${case_dir:-$run_dir}
-    inspection_build_dir=$(mktemp -d -- "$manycore_build_dir/inspections/${directory##*/}.XXXXXXXX") || return
-    if [[ -n $result_group ]]; then
-        chgrp -- "$result_group" "$inspection_build_dir" && chmod 2750 -- "$inspection_build_dir" || return
+host_setup_fingerprint() {
+    local detected
+    detected=$(detect_accelerators) || return
+    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected"
+    sha256sum -- "$setup_script" /etc/os-release
+}
+
+reuse_host_setup() {
+    local state=$1 fingerprint=$2 recorded_cuda needs_reboot
+    check_root_path "$state" || return 1
+    jq -e --arg fingerprint "$fingerprint" --arg driver "$driver" --arg cuda "$cuda" '
+        .fingerprint==$fingerprint and
+        ($driver=="" or .driver==$driver or ($driver=="latest" and .driver=="")) and
+        ($cuda=="" or .requested_cuda==$cuda or .cuda==$cuda) and
+        (.reboot_required==0 or .reboot_required==1)
+    ' "$state" >/dev/null || return 1
+    recorded_cuda=$(jq -r '.cuda' "$state") || return
+    if [[ -n $recorded_cuda && ! -x /usr/local/cuda-$recorded_cuda/bin/nvcc ]]; then return 1; fi
+    needs_reboot=$(jq -r --arg boot "$(boot_id)" '
+        if .boot_id==$boot then .reboot_required else 0 end
+    ' "$state") || return
+    printf '기존 서버 설치 및 설정 재사용\n' | tee "$run_dir/raw/setup.log" >&2
+    if [[ -n $recorded_cuda ]]; then
+        printf 'INSPECTION_CUDA_VERSION=%s\n' "$recorded_cuda" >> "$run_dir/raw/setup.log"
     fi
+    printf 'INSPECTION_REBOOT_REQUIRED=%s\n' "$needs_reboot" >> "$run_dir/raw/setup.log"
+}
+
+save_host_setup() (
+    local state=$1 fingerprint recorded_cuda needed pending
+    fingerprint=$(host_setup_fingerprint) || return
+    recorded_cuda=$(sed -nE 's/^INSPECTION_CUDA_VERSION=([0-9]+\.[0-9]+)$/\1/p' "$run_dir/raw/setup.log" | tail -n 1)
+    needed=$(sed -nE 's/^INSPECTION_REBOOT_REQUIRED=([01])$/\1/p' "$run_dir/raw/setup.log" | tail -n 1)
+    [[ $needed =~ ^[01]$ ]] || return 1
+    pending=$(mktemp -- "${state%/*}/.setup.XXXXXXXX") || return
+    trap 'rm -f -- "$pending"' EXIT
+    jq -n --arg fingerprint "$fingerprint" --arg driver "$driver" --arg requested_cuda "$cuda" \
+        --arg cuda "$recorded_cuda" --arg boot "$(boot_id)" --argjson reboot "$needed" '
+        {fingerprint:$fingerprint,driver:$driver,requested_cuda:$requested_cuda,cuda:$cuda,
+         boot_id:$boot,reboot_required:$reboot}
+    ' > "$pending" && mv -fT -- "$pending" "$state"
+)
+
+run_host_setup() {
+    local rc=0
+    run_command_live 7200 "$run_dir/raw/setup.log" "$run_dir/raw/setup.stderr.log" \
+        env GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 MANYCORE_PACKAGE_TRACKING=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
+        bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash "$setup_workdir" "$@" || rc=$?
+    cat "$run_dir/raw/setup.stderr.log" >> "$run_dir/raw/setup.log" || return
+    return "$rc"
+}
+
+prepare_host_setup() {
+    local origin state_dir state setup_lock fingerprint rc=0
+    if [[ $setup_script != "$script_dir/setup/setup-inspection.sh" ]] || ! origin=$(package_origin_dir); then
+        run_host_setup "$@"
+        return
+    fi
+    state_dir="$manycore_build_dir/setup-state"
+    ensure_manycore_dir "$state_dir" || return
+    state="$state_dir/${origin##*/}.json"
+    exec {setup_lock}< "$state_dir" || return
+    if ! flock -x "$setup_lock"; then
+        exec {setup_lock}<&-
+        return 1
+    fi
+    if [[ $mode == start ]] && fingerprint=$(host_setup_fingerprint) && reuse_host_setup "$state" "$fingerprint"; then
+        exec {setup_lock}<&-
+        return 0
+    fi
+    if rm -f -- "$state" && run_host_setup "$@"; then
+        save_host_setup "$state" || printf '서버 설치 상태를 저장할 수 없습니다.\n' >&2
+    else
+        rc=$?
+    fi
+    exec {setup_lock}<&-
+    return "$rc"
 }
 
 install_workflow() {
@@ -53,11 +120,7 @@ install_workflow() {
     [[ -z $cuda ]] || argv+=("$cuda")
     begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2
     stage installing
-    run_command_live 7200 "$run_dir/raw/setup.log" "$run_dir/raw/setup.stderr.log" \
-        env GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 MANYCORE_PACKAGE_TRACKING=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
-        bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash \
-        "$setup_workdir" "${argv[@]}" || rc=$?
-    cat "$run_dir/raw/setup.stderr.log" >> "$run_dir/raw/setup.log"
+    prepare_host_setup "${argv[@]}" || rc=$?
     if (( rc )); then
         write_result 00_prepare error "설치 종료 코드 $rc · 원본: raw/setup.log" raw/setup.log
         stage blocked
@@ -79,9 +142,8 @@ install_workflow() {
         stage blocked
         return 2
     fi
-    if [[ $burning != cpu-only ]] && has_accelerator nvidia && [[ -z $nccl ]]; then
-        allocate_inspection_build_dir || return
-        nccl="$inspection_build_dir/nccl-tests/build/all_reduce_perf"
+    if [[ $inspection_type == software && $burning != cpu-only && ( $burn_gpus == all || $burn_gpus == *,* ) ]] &&
+        (( ! burn_phase_only )) && has_accelerator nvidia && { [[ -z $nccl ]] || is_managed_nccl "$nccl"; }; then
         if ! provision_nccl; then
             write_result 00_prepare error 'NCCL 준비 실패 · 원본: raw/setup-nccl.log' raw/setup-nccl.log
             stage blocked
@@ -192,10 +254,15 @@ prepare_nvidia_tests() {
         IFS=, read -ra selected <<< "$burn_gpus"
         selected_gpu_count=${#selected[@]}
     fi
-    if (( ! burn_phase_only && selected_gpu_count >= 2 )); then
-        if (( ${skip_install:-0} )) && [[ -z $nccl ]]; then nccl=$(find_cached_nccl); fi
+    if [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
+        if [[ -z $nccl ]] || is_managed_nccl "$nccl"; then
+            nccl=$(find_cached_nccl) || nccl=
+            if [[ -z $nccl && $mode != collect ]]; then
+                provision_nccl 0 || nccl=
+            fi
+        fi
         if [[ ! -x $nccl ]]; then
-            write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-기존 빌드 또는 --nccl FILE을 지정하세요.}"
+            write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
             return 1
         fi
     fi

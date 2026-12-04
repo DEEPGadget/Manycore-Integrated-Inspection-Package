@@ -441,7 +441,9 @@ run_stress_tests() {
         write_result 25_burnin not_collected "실행 가능한 부하 대상 없음 · $burning"
     fi
     record_idle_cooldown
-    if (( burn_phase_only )); then
+    if [[ $inspection_type == hardware ]]; then
+        write_result 28_nccl not_collected 'NCCL은 소프트웨어 검수에서 실행합니다.'
+    elif (( burn_phase_only )); then
         write_result 28_nccl not_collected '초기검수는 NCCL 시험 생략'
     elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'

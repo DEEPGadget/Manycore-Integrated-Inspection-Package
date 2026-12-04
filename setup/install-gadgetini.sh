@@ -6,7 +6,7 @@ run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     printf 'Usage: sudo bash setup/install-gadgetini.sh\n'
-    printf 'Installs the Gadgetini host collector from the managed projects directory.\n'
+    printf 'Clones Gadgetini and installs the managed host collector.\n'
     exit 0
 fi
 if (( EUID != 0 || $# != 0 )); then
@@ -17,7 +17,13 @@ fi
 source /etc/os-release
 python=python3
 case "${ID:-}" in rocky|rhel) python=python3.11 ;; esac
-source_dir="${MANYCORE_SETUP_WORKDIR:-"$manycore_build_dir"}/projects/gadgetini/src"
+work=$(as_manycore_operator mktemp -d) || exit 2
+trap 'rm -rf -- "$work"' EXIT
+checkout="$work/gadgetini"
+printf 'Gadgetini 최신 소스를 클론합니다.\n'
+as_manycore_operator env GIT_TERMINAL_PROMPT=0 git clone --depth 1 \
+    https://github.com/DEEPGadget/gadgetini.git "$checkout"
+source_dir="$checkout/src"
 units="$source_dir/configure/daemons/host"
 crawler="$source_dir/exporter/data_crawler_host.py"
 if [[ ! -f $crawler || ! -f $units/data_crawler.service || ! -f $units/gadgetini_net_up.service ]]; then

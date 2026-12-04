@@ -222,7 +222,17 @@ done
 EOF
 cat > "$base/bin/apt-get" <<'EOF'
 #!/bin/sh
-test "$*" = 'install -y libnccl2=2.29.7-1+cuda13.0 libnccl-dev=2.29.7-1+cuda13.0'
+test "$*" = 'install -y libnccl2=2.29.7-1+cuda13.0 libnccl-dev=2.29.7-1+cuda13.0' || exit 1
+printf '%s\n' "$3" "$4" > "$MOCK_BIN/installed-nccl"
+EOF
+cat > "$base/bin/dpkg-query" <<'EOF'
+#!/bin/sh
+case "$*" in
+    *' libnccl2 libnccl-dev'|*' libnccl2')
+        test -f "$MOCK_BIN/installed-nccl" || exit 1
+        awk -F= '{print "installed", $1, $2}' "$MOCK_BIN/installed-nccl" ;;
+    *) exec /usr/bin/dpkg-query "$@" ;;
+esac
 EOF
 cat > "$base/bin/git" <<'EOF'
 #!/bin/sh
@@ -270,7 +280,7 @@ cd "$2"
 mkdir -p build
 cp "$MOCK_BIN/nccl" build/all_reduce_perf
 EOF
-chmod +x "$base/bin/apt-cache" "$base/bin/apt-get" "$base/bin/git" "$base/bin/make"
+chmod +x "$base/bin/apt-cache" "$base/bin/apt-get" "$base/bin/dpkg-query" "$base/bin/git" "$base/bin/make"
 cat > "$base/bin/systemctl" <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -443,7 +453,7 @@ grep -Fq '실제 통신 경로: P2P/CUMEM (1)' "$run_dir/28_nccl.log"
 grep -q '신규 이벤트 없음' "$run_dir/30_dmesg.log"
 grep -Fq '2.29.7-1+cuda13.0' "$run_dir/raw/setup-nccl.log"
 nccl_path=$(saved_option "$run_dir/.resume.json" --nccl)
-[[ $nccl_path == "$MANYCORE_STORAGE_ROOT/build/"* && -x $nccl_path ]]
+[[ $nccl_path == "$MANYCORE_STORAGE_ROOT/build/nccl-tests/cuda-13.0/"* && -x $nccl_path ]]
 test -z "$(ls -A "$base/scratch")"
 
 CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --burning gpu-only --gpus 1 \
@@ -455,6 +465,15 @@ test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
 test ! -e "$native/burnin/cpu.log"
 test ! -e "$native/burnin/memory.log"
 test ! -e "$native/burnin/disk.json"
+
+bash /work/inspection-lib/stress-tests.sh --inspection-type hardware --burning gpu-only --gpus 0,1 \
+    --burn-seconds 3 --idle-seconds 0 --serial NATIVE-HW --output "$base/native-tests" --setup-workdir "$base/setup-ok"
+native_hw=$(dirname "$base/native-tests"/inspection_NATIVE-HW/raw/*/manifest.json)
+jq -e '.items["25_burnin"].status=="not_collected" and .items["28_nccl"].status=="not_collected"' "$native_hw/manifest.json"
+grep -Fq 'NCCL은 소프트웨어 검수에서 실행합니다.' "$native_hw/28_nccl.log"
+test ! -e "$native_hw/raw/setup-nccl.log"
+test ! -e "$native_hw/raw/build-gadget-burn.log"
+
 test -x "$base/setup-ok/projects/gadget-burn/gadget_burn"
 grep -Fxq "공용 빌드 디렉터리: $base/setup-ok/projects/gadget-burn" "$native/raw/build-gadget-burn.log"
 test -z "$(find "$MANYCORE_STORAGE_ROOT/build" -type d -name 'gadget-burn.*' -print -quit)"
@@ -547,9 +566,7 @@ bash -euo pipefail -c '
     command() { if [[ $1 == -v && $2 == apt-get ]]; then return 1; fi; builtin command "$@"; }
     run_dir=$1
     mkdir -p "$run_dir/raw"
-    nccl="$run_dir/nccl-tests/build/all_reduce_perf"
-    cuda=13.0
-    provision_nccl
+    install_nccl_packages 13.0 > "$run_dir/raw/setup-nccl.log"
     grep -Fq "libnccl-devel-2.28.9-1+cuda13.0.x86_64" "$run_dir/raw/setup-nccl.log"
 ' bash "$base/dnf-test"
 
@@ -716,7 +733,7 @@ printf '%s %s\n' "${0##*/}" "$*" >> "$DRIVER_TRACE"
 if [ "$1" = --clone-only ]; then
     mkdir -p projects/deepgadget-log-grabber
     cp "$MOCK_BIN/deepgadget-log-grabber.sh" projects/deepgadget-log-grabber/
-    if [ "${4:-}" = gadget-burn ]; then
+    if [ "${3:-}" = gadget-burn ]; then
         mkdir -p projects/gadget-burn
         touch projects/gadget-burn/Makefile
     fi
@@ -866,7 +883,7 @@ for profile in npu-only mixed; do
         export MOCK_INSPECTION_HOST=test-ssd
     fi
     code=0
-    invocation=(--sn "$profile" --release-type ADD \
+    invocation=(--sn "$profile" --release-type new --burning no-disk \
         --output "$base/end-to-end" --setup "$base/driver-setup/setup-inspection.sh" \
         --setup-workdir "$base/driver-setup" --burn-seconds 3 --idle-seconds 0 --memory-mib 64)
     bash /work/run-inspection.sh "${invocation[@]}" || code=$?
@@ -882,7 +899,7 @@ for profile in npu-only mixed; do
     grep -q 'Toolchain 0.7.0 prepared' "$dir/raw/setup-rngd-burn.log"
     if [ "$profile" = npu-only ]; then
         jq -e '.hostname=="test-ssd" and .os_context=="test-ssd"' "$manifest"
-        grep -Fxq 'install-projects.sh --clone-only deepgadget-log-grabber gadgetini' "$DRIVER_TRACE"
+        grep -Fxq 'install-projects.sh --clone-only deepgadget-log-grabber' "$DRIVER_TRACE"
         test -z "$(jq -r '. as $args | index("--nccl") as $i | $args[$i+1]' "$dir/.resume.json")"
         if grep -q install-nvidia.sh "$DRIVER_TRACE"; then exit 1; fi
         expected=not_collected
