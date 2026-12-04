@@ -131,7 +131,8 @@ write_result() {
         if [[ -n $original ]]; then
             format_report_log < "$original"
         else
-            printf '%s\n장비 S/N %s | %s\n\n%s\n' "${titles[$id]}" "$serial_label" "$host" "$body" | format_report_log
+            printf '%s\n장비 S/N %s | %s\n\n' "${titles[$id]}" "$serial_label" "$host" | format_report_log
+            printf '%s\n' "$body" | format_report_log | align_report_tables
         fi
     } > "$run_dir/.$id.tmp"
     mv -f -- "$run_dir/.$id.tmp" "$run_dir/$id.log"
@@ -194,7 +195,7 @@ capture() {
             write_result "$id" error "출력 확인 필요 · 원본: $raw" "$raw"
         fi
     elif body=$("$formatter" < "$run_dir/.stdout") && [[ -n $body ]]; then
-        printf '%s\n' "$body" >&2
+        printf '%s\n' "$body" | format_report_log | align_report_tables >&2
         write_result "$id" collected "$body" "$raw"
     else
         printf '출력 확인 필요 · %s/%s\n' "$run_dir" "$raw" >&2

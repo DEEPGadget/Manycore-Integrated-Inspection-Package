@@ -376,13 +376,13 @@ grep -q 'Driver Version: 580.196.07' "$run_dir/08_gpu.log"
 grep -q 'Burn-In 실행 중' "$run_dir/12_pcie.log"
 grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
 grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
-grep -Fxq '1 | 56.50 | 99.9' "$run_dir/25_burnin.log"
+grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"
 test -f "$run_dir/burnin/cpu.log"
 grep -Fq 'CPU + RAM + GPU' "$run_dir/25_burnin.log"
 test -s "$run_dir/burnin/temperatures.csv"
 test -s "$run_dir/burnin/dimm-temperatures.tsv"
-grep -Fxq 'DIMM A1 Temp | 34 | 49' "$run_dir/25_burnin.log"
-grep -Fxq 'DIMM B1 Temp | 36.25 | 51.25' "$run_dir/25_burnin.log"
+grep -Eq '^DIMM A1 Temp +\| +34 +\| +49$' "$run_dir/25_burnin.log"
+grep -Eq '^DIMM B1 Temp +\| +36\.25 +\| +51\.25$' "$run_dir/25_burnin.log"
 if grep -Eq 'System Temp|DIMM C1 Temp|DIMM Voltage' "$run_dir/burnin/dimm-temperatures.tsv"; then exit 1; fi
 grep -q '종료 코드: 0' "$run_dir/26_memory_test.log"
 grep -Fq '시험 가능한 NVMe 동시 부하 대상 없음' "$run_dir/27_disk_test.log"
@@ -400,7 +400,7 @@ CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --burning gpu-o
     --burn-seconds 3 --idle-seconds 0 --serial NATIVE-GPU --output "$base/native-tests" --setup-workdir "$base/setup-ok"
 native="$base/native-tests/inspection_NATIVE-GPU"
 jq -e '.steps.tests.status=="completed" and .items["25_burnin"].status=="collected"' "$native/manifest.json"
-grep -Fxq '1 | 56.50 | 99.9' "$native/25_burnin.log"
+grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$native/25_burnin.log"
 test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
 test ! -e "$native/burnin/cpu.log"
 test ! -e "$native/burnin/memory.log"
@@ -473,7 +473,7 @@ cat "$base/default-reboot.json" > "$default_manifest"
     MANYCORE_STORAGE_ROOT= SUDO_USER=inspection-operator HOME=/root bash "$base/default-bundle/run-inspection.sh"
 )
 jq -e '.stage=="ready_for_review" and .items["28_nccl"].status=="collected"' "$default_manifest"
-grep -Fq 'GPU | GPU 0 | Core [nvidia-smi] | 34 | 34 | 34' "$(dirname "$default_manifest")/idle-temperatures.log"
+grep -Eq '^GPU +\| +GPU 0 +\| +Core \[nvidia-smi\] +\| +34 +\| +34 +\| +34' "$(dirname "$default_manifest")/idle-temperatures.log"
 grep -Eq ',60,GPU,GPU 0,Core,34,0,nvidia-smi$' "$(dirname "$default_manifest")/idle-temperatures/gpu.csv"
 verify_files "$default_manifest"
 
@@ -824,7 +824,7 @@ for profile in npu-only mixed; do
         and .items["32_log_bundle"].status=="collected"' "$manifest"
     grep -q 'Tenstorrent board' "$dir/08_gpu.log"
     grep -q 'Furiosa board' "$dir/08_gpu.log"
-    grep -Fxq 'npu0 | 30.25 | 61.5' "$dir/25_burnin.log"
+    grep -Eq '^npu0 +\| +30\.25 +\| +61\.5$' "$dir/25_burnin.log"
     test ! -e "/etc/systemd/system/manycore-inspection_$profile.service"
 done
 
@@ -837,7 +837,7 @@ for chips in 1 all; do
 done
 test "$(find "$base/standalone-rngd" -type d -name 'build.*' | wc -l)" -eq 1
 for summary in "$base/standalone-result"/rngd-burn_*/summary.log; do
-    grep -Fxq 'npu0 | 30.25 | 61.5' "$summary"
+    grep -Eq '^npu0 +\| +30\.25 +\| +61\.5$' "$summary"
     grep -q '종료 코드 0' "$summary"
 done
 code=0

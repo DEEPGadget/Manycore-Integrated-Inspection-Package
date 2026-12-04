@@ -117,7 +117,7 @@ record_rngd_burn() {
     if (( append_result )); then
         {
             cat "$run_dir/25_burnin.log"
-            printf '\n%s\n' "$report" | format_report_log
+            printf '\n%s\n' "$report" | format_report_log | align_report_tables
         } > "$run_dir/.25_burnin.tmp"
         mv -f -- "$run_dir/.25_burnin.tmp" "$run_dir/25_burnin.log"
         update_manifest --arg status "$status" --arg raw "$raw" '
@@ -229,5 +229,5 @@ trap - INT TERM
     printf '\nRNGD %s개 · 요청 시간 %s초 · 종료 코드 %s\n\n' "$chip_count" "$seconds" "$status"
     rngd_temperatures "$result/idle.log" "$result/burn.log"
     if [[ -s $result/thermal-stop.log ]]; then printf '\n'; cat "$result/thermal-stop.log"; fi
-} | tee -- "$result/summary.log"
+} | format_report_log | align_report_tables | tee -- "$result/summary.log"
 exit "$status"

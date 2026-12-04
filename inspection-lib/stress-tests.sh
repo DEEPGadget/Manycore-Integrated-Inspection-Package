@@ -400,8 +400,11 @@ record_idle_cooldown() {
         status=error
         report+=$'\n유휴 온도 수집 결과를 확인하세요.'
     fi
-    printf '%s\n' "$report" > "$run_dir/idle-temperatures.log"
-    printf '\n%s\n' "$report" >> "$run_dir/25_burnin.log"
+    printf '%s\n' "$report" | format_report_log | align_report_tables > "$run_dir/idle-temperatures.log"
+    {
+        printf '\n'
+        cat -- "$run_dir/idle-temperatures.log"
+    } >> "$run_dir/25_burnin.log"
     for file in "$run_dir"/idle-temperatures/*.csv; do
         if [[ -f $file ]]; then files+=("${file#"$run_dir/"}"); fi
     done
