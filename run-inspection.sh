@@ -186,8 +186,13 @@ run_workflow() {
     collect_final_logs_step
     update_manifest --arg at "$(timestamp)" '.finished_at = $at'
     if (( ready )); then
+        stage exporting
+        if ! publish_inspection_outputs; then
+            printf 'HW·SW 검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
+            stage export_failed
+            return 2
+        fi
         stage ready_for_review
-        export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
     else
         stage blocked
         exit 2

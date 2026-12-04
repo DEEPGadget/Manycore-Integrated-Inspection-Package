@@ -167,7 +167,7 @@ inspection_sensor_csv() {
 }
 
 export_inspection_data() (
-    local file
+    local file result_stage=${1:-}
     work=$(mktemp -d -- "$run_dir/.inspection-data.XXXXXXXX") || return
     trap 'rm -rf -- "$work"' EXIT
     {
@@ -195,7 +195,8 @@ export_inspection_data() (
     jq --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
         --rawfile sensor_csv "$work/sensors" --rawfile burn_log "$work/burn" \
         --rawfile gpu_detail_csv "$work/gpus.csv" --rawfile nvlink_topo "$work/gpu-topo.txt" \
-        --rawfile nvlink_status "$work/nvlink.txt" '
+        --rawfile nvlink_status "$work/nvlink.txt" --arg result_stage "$result_stage" '
+        (if $result_stage!="" then .stage=$result_stage else . end) |
         {serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
          gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
          burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 else null end),
@@ -226,3 +227,16 @@ write_functest_files() (
     as_manycore_operator mv -nT -- "$stage" "$destination" || return
     [[ ! -e $stage ]]
 )
+
+publish_inspection_outputs() {
+    local stamp hw_dir
+    stamp=$(date '+%Y%m%d_%H%M%S_%N') || return
+    hw_dir="$script_dir/functest_$stamp"
+    export_inspection_data ready_for_review || return
+    write_functest_files "$run_dir/inspection-data.json" "$hw_dir" || return
+    update_manifest --arg hw "${hw_dir##*/}" '
+        .outputs = {hw: {base:"checkout", directory:$hw},
+                    sw: {base:"result", directory:"."},
+                    data:"inspection-data.json"}' || return
+    printf 'HW 검수 자료 %s\nSW 검수 자료 %s\n' "$hw_dir" "$run_dir" >&2
+}

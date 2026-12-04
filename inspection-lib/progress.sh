@@ -43,6 +43,8 @@ inspection_status() {
                     detail=$(awk '/^[[:space:]]*[0-9]+s left/{line=$0} END{if(line!="") print line}' "$path/burnin-rngd/burn.log")
                 fi ;;
             final_logs) label='검수 로그 및 첨부 파일 수집' ;;
+            exporting) label='HW·SW 검수 자료 생성' ;;
+            export_failed) label='HW·SW 검수 자료 생성 실패' ;;
             ready_for_review) label='결과 확인 가능' ;;
             step_complete)
                 if jq -e '.steps[.last_step].status=="error"' "$file" >/dev/null; then
@@ -68,7 +70,7 @@ inspection_status() {
             previous=$snapshot
         fi
         if (( ! follow )); then return 0; fi
-        case "$stage_name" in awaiting_reboot|ready_for_review|step_complete|step_failed|blocked|interrupted) return 0 ;; esac
+        case "$stage_name" in awaiting_reboot|ready_for_review|export_failed|step_complete|step_failed|blocked|interrupted) return 0 ;; esac
         sleep 2
     done
 }
