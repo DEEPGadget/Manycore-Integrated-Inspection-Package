@@ -44,7 +44,7 @@ storage_view() {
 inspection_media_disks() {
     local boot host
     host=$(hostname) || host=
-    if [[ ${host,,} == test-ssd || ${os_context:-} == test-ssd ]]; then
+    if [[ ${os_context:-} == test-ssd ]] || is_test_ssd_host "$host"; then
         boot=$(findmnt -n -o MAJ:MIN --mountpoint /) || boot=
         boot=${boot//[[:space:]]/}
         if [[ $boot =~ ^[0-9]+:[0-9]+$ ]]; then

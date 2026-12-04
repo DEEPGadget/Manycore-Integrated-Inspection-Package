@@ -874,6 +874,12 @@ else
 fi
 EOF
 chmod +x "$base/bin/hostname"
+MOCK_INSPECTION_HOST=lab-test-ssd-01 bash /work/run-inspection.sh --sn AUTO-SSD --output "$base/auto-ssd"
+auto="$base/auto-ssd/inspection_AUTO-SSD/hardware"
+jq -e '.inspection_type=="hardware" and .os_context=="test-ssd" and .burning=="off"
+    and .items["25_burnin"].status=="not_collected" and .items["28_nccl"].status=="not_collected"' "$auto/manifest.json"
+test ! -e "$auto/../raw/setup.log"
+
 for profile in npu-only mixed; do
     : > "$DRIVER_TRACE"
     if [ "$profile" = mixed ]; then
@@ -883,7 +889,7 @@ for profile in npu-only mixed; do
         export MOCK_INSPECTION_HOST=test-ssd
     fi
     code=0
-    invocation=(--sn "$profile" --release-type new --burning no-disk \
+    invocation=(--sn "$profile" --inspection-type software --release-type new --burning no-disk \
         --output "$base/end-to-end" --setup "$base/driver-setup/setup-inspection.sh" \
         --setup-workdir "$base/driver-setup" --burn-seconds 3 --idle-seconds 0 --memory-mib 64)
     bash /work/run-inspection.sh "${invocation[@]}" || code=$?

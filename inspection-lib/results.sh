@@ -24,6 +24,7 @@ scratch_runs=()
 
 timestamp() { date --iso-8601=seconds; }
 have() { command -v "$1" >/dev/null; }
+is_test_ssd_host() { [[ ${1,,} =~ (^|[._-])test-ssd($|[._-]) ]]; }
 
 lock_results() {
     exec {result_lock}< "$1" || return
@@ -107,7 +108,7 @@ init_results() {
     manifest="$run_dir/manifest.json"
     host=$(hostname)
     run_started_at=$(timestamp)
-    if [[ ${host,,} == test-ssd ]]; then os_context=test-ssd; fi
+    if is_test_ssd_host "$host"; then os_context=test-ssd; fi
     {
         for item in "${!titles[@]}"; do
             if [[ $inspection_type != software && ( $item == 33_system_versions || $item == 34_additional_packages ) ]]; then continue; fi
@@ -148,7 +149,7 @@ write_result() {
     stamp=$(timestamp)
     {
         printf '검수 시작 시각: %s\n' "$run_started_at"
-        if [[ $os_context == test-ssd || ${host,,} == test-ssd ]]; then
+        if [[ $os_context == test-ssd ]] || is_test_ssd_host "$host"; then
             printf '환경: 테스트 SSD (test-ssd)\n'
         fi
         printf '\n'

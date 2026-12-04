@@ -33,7 +33,7 @@ usage() {
   --os-context MODE      shipping | test-ssd | test | unknown
   --output DIR           결과 폴더 (기본 체크아웃의 result/)
   --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
-  --inspection-type TYPE  hardware | software (기본 software)
+  --inspection-type TYPE  hardware | software (기본 software, test-ssd 자동 hardware)
   --release-type TYPE     new | add | rma | other (기본 new)
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
@@ -79,7 +79,7 @@ if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
-burning= inspection_type=software release_type=new
+burning= inspection_type=software inspection_type_explicit=0 release_type=new
 step_name=
 
 read_serial() {
@@ -103,6 +103,10 @@ apply_start_defaults() {
     case_id=${case_id:-"$(hostname)-$(date -u +%Y%m%dT%H%M%S%NZ)"}
     serial=${serial:-"$(read_serial)"}
     os_context=${os_context:-unknown}
+    if [[ $mode == start ]] && (( ! inspection_type_explicit )) && is_test_ssd_host "$(hostname)"; then
+        inspection_type=hardware
+        printf '테스트 SSD 호스트 감지 · 하드웨어 검수 시작\n' >&2
+    fi
     if [[ -n $account && $account != root ]]; then
         result_group=${result_group:-"$(id -gn -- "$account")"}
     fi
@@ -144,6 +148,7 @@ parse_options() {
         if [[ $mode == resume && $field == inspection_type ]]; then
             case "$2" in new|add|rma|other) field=release_type ;; esac
         fi
+        if [[ $field == inspection_type ]]; then inspection_type_explicit=1; fi
         printf -v "$field" '%s' "$2"
         shift 2
     done

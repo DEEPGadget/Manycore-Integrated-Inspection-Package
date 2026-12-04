@@ -237,7 +237,7 @@ active=()
 trap - INT TERM
 {
     printf '버닝 시작 시각: %s\n' "$started_at"
-    if [[ $(hostname) == test-ssd ]]; then printf '환경: 테스트 SSD (test-ssd)\n'; fi
+    if is_test_ssd_host "$(hostname)"; then printf '환경: 테스트 SSD (test-ssd)\n'; fi
     printf '\nRNGD %s개 · 요청 시간 %s초 · 종료 코드 %s\n\n' "$chip_count" "$seconds" "$status"
     rngd_temperatures "$result/idle.log" "$result/burn.log"
     if [[ -s $result/thermal-stop.log ]]; then printf '\n'; cat "$result/thermal-stop.log"; fi

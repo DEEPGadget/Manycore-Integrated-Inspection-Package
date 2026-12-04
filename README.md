@@ -11,7 +11,7 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 ```
 
-같은 S/N으로 하드웨어 검수와 소프트웨어 검수를 각각 실행합니다. `--inspection-type`의 기본값은 `software`입니다. 하드웨어 검수는 설치·버닝·NCCL을 생략하고 장비 정보를 수집합니다. `--release-type`은 `new`, `add`, `rma`, `other` 중에서 선택하며 기본값은 `new`입니다.
+같은 S/N으로 하드웨어 검수와 소프트웨어 검수를 각각 실행합니다. `start`에서 검수 유형을 생략하면 호스트명에 `test-ssd`가 들어간 장비는 자동으로 HW 검수를 시작하고, 그 외 호스트는 SW 검수를 시작합니다. 테스트 SSD에서 SW 검수를 할 때는 `--inspection-type software`를 지정합니다. 하드웨어 검수는 설치·버닝·NCCL을 생략하고 장비 정보를 수집합니다. `--release-type`은 `new`, `add`, `rma`, `other` 중에서 선택하며 기본값은 `new`입니다.
 
 소프트웨어 검수는 서버의 설치 조건을 확인하고 이미 준비된 환경을 재사용합니다. S/N, 버닝 시간, GPU 선택 등 검수 옵션을 바꿔도 같은 설치 상태를 사용합니다. 소프트웨어 NEW 검수에서 드라이버·CUDA 설치 조건을 바꾸거나 `step prepare`를 실행하면 설치를 다시 진행합니다. ADD·RMA·OTHER는 설치를 자동으로 건너뜁니다. 재부팅이 필요한 경우 같은 장비의 명령을 다시 실행해 이어갈 수 있으며, 재실행에 추가한 시험 옵션을 반영합니다. `step prepare`, `step baseline`, `step tests`, `step logs`로 한 단계씩 실행할 수도 있습니다.
 
