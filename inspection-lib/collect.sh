@@ -128,28 +128,6 @@ network_view() {
           join(" | "))'
 }
 rdma_view() { awk '{print} END {if (!NR) print "RDMA 링크 없음"}'; }
-pci_other_view() {
-    awk '
-        match($0,/\[[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\]:[[:space:]]*/) {
-            code=tolower(substr($0,RSTART+1,4))
-            device=substr($0,RSTART+RLENGTH)
-            label=tolower(device)
-            type=""
-            if (code=="0604" && label ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[[:space:]]*[0-9]+/)
-                type="PCIe 스위치"
-            else if (code=="0207" || (code ~ /^02/ && label ~ /infiniband/))
-                type="InfiniBand"
-            else if (code=="0200" && label ~ /connectx|\[15b3:[[:xdigit:]]+\]/)
-                type="RDMA NIC"
-            else if (code=="0104") type="RAID"
-            else if (code=="0107") type="SAS HBA"
-            if (type!="") {
-                if (!found++) print "분류 | PCI 주소 | 장치"
-                print type " | " $1 " | " device
-            }
-        }
-        END {if (!found) print "검수 대상 PCIe 스위치·InfiniBand/RDMA NIC·RAID/SAS HBA 없음"}'
-}
 psu_view() { awk -F'|' 'tolower($1) ~ /psu|power supply|fan/'; }
 grub_view() { awk '/^(GRUB_CMDLINE|BOOT_IMAGE=|root=|args=)|(^|[[:space:]])iommu=pt([[:space:]]|$)/'; }
 acs_view() {
@@ -206,12 +184,13 @@ pcie_device_view() {
             if (!address || (address in omitted) || class=="0600" || kind=="root") return
             slot=address
             sub(/\.[0-7]$/,"",slot)
-            if (scope=="hardware" && (slot in onboard)) return
+            if (slot in onboard) return
             identity=tolower(device)
+            if (identity ~ /\[1a03:|g200e/ || (class=="0403" && identity ~ /\[(10de|1002):/)) return
             port=(kind=="switch" || (class=="0604" &&
                 identity ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[[:space:]]*[0-9]+/))
             part=part_type(identity,port)
-            if (scope=="hardware" && !part) return
+            if (!part && (scope=="hardware" || !physical_slot)) return
             if (!kind && (port || class!="0604") && denied) {
                 if (!live_speed) live_speed=read_link("current_link_speed")
                 if (!max_speed) max_speed=read_link("max_link_speed")
@@ -221,12 +200,9 @@ pcie_device_view() {
                 if (max_width ~ /^[0-9]+$/) max_width="x" max_width
             }
             if (!port && kind!="endpoint" && kind!="bridge" && !max_speed && !live_speed) return
-            label=device_class
-            if (scope=="hardware") label=part
-            else if (port || class=="0104" || class=="0108" || part=="InfiniBand") label=part
-            else if (class=="0200") label="NIC"
-            else if (class=="0c03") label="USB 컨트롤러"
-            else if (part=="NVIDIA GPU") label=part
+            label=(part ? part : device_class)
+            if (!part && class=="0200") label="NIC"
+            if (!part && class=="0c03") label="USB 컨트롤러"
             if (port && identity ~ /\[10b5:/ && identity !~ /pex/) device="PLX/Broadcom PEX · " device
             if (view=="inventory") {
                 if (!rows++) print "분류 | PCI 주소 | 장치"
@@ -251,7 +227,7 @@ pcie_device_view() {
         /^[^[:space:]]/ {
             emit()
             address=class=device_class=device=kind=live_speed=max_speed=live_width=max_width=""
-            denied=0
+            denied=physical_slot=0
             if (match($0,/\[[[:xdigit:]][[:xdigit:]][[:xdigit:]][[:xdigit:]]\]:[[:space:]]*/)) {
                 address=tolower($1)
                 class=tolower(substr($0,RSTART+1,4))
@@ -259,6 +235,7 @@ pcie_device_view() {
                 device=substr($0,RSTART+RLENGTH)
             }
         }
+        /^[[:space:]]+Physical Slot:[[:space:]]+[^[:space:]]/ {physical_slot=1}
         /^[[:space:]]+Capabilities:.*access denied/ {denied=1}
         /^[[:space:]]+Capabilities:.*Express / {
             if ($0 ~ /Root Port|Root Complex/) kind="root"
@@ -272,7 +249,8 @@ pcie_device_view() {
 }
 
 pcie() {
-    local phase=$1 raw=raw/12_pcie.log inventory="$run_dir/raw/12_pcie-inventory.log"
+    local phase=$1 collect_inventory=${2:-0} raw=raw/12_pcie.log inventory="$run_dir/raw/12_pcie-inventory.log"
+    local onboard_raw="$run_dir/raw/10_other_pci-onboard.log"
     local gpu_output="$run_dir/raw/.pcie-gpu.stdout" gpu_error="$run_dir/raw/.pcie-gpu.stderr"
     local body="측정 구간: $phase" gpu_table gpu_addresses= devices cards media onboard= status=collected rc=0
     printf '\n[12_pcie] PCIe 연결 상태 · %s\n' "$phase" >&2
@@ -298,14 +276,16 @@ pcie() {
     if run_command 30 "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" lspci -Dnnvv &&
         [[ -s $inventory ]]; then
         media=$(inspection_media_pcie_addresses)
-        if [[ $inspection_type == hardware ]]; then
-            if run_command 30 "$run_dir/raw/10_other_pci-onboard.log" \
-                "$run_dir/raw/10_other_pci-onboard.stderr" dmidecode -t 41; then
-                onboard=$(awk '/^[[:space:]]+Bus Address:/ && $NF!="0000:00:00.0" {print $NF}' \
-                    "$run_dir/raw/10_other_pci-onboard.log")
+        if (( collect_inventory )) || [[ ! -f $onboard_raw ]]; then
+            if ! run_command 30 "$onboard_raw" "$run_dir/raw/10_other_pci-onboard.stderr" dmidecode -t 41; then
+                : > "$onboard_raw"
             fi
-            cards=$(pcie_device_view '' "$media" hardware "$onboard" inventory < "$inventory")
-            write_result 10_other_pci collected "${cards:-검수 대상 추가 PCIe 장치 없음}" raw/12_pcie-inventory.log
+        fi
+        onboard=$(awk '/^[[:space:]]+Bus Address:/ && $NF!="0000:00:00.0" {print $NF}' "$onboard_raw")
+        if (( collect_inventory )); then
+            cards=$(pcie_device_view '' "$media" "$inspection_type" "$onboard" inventory < "$inventory")
+            cp -- "$inventory" "$run_dir/raw/10_other_pci.log"
+            write_result 10_other_pci collected "${cards:-검수 대상 추가 PCIe 장치 없음}" raw/10_other_pci.log
         fi
         devices=$(pcie_device_view "$gpu_addresses" "$media" "$inspection_type" "$onboard" < "$inventory")
         if [[ -n $devices ]]; then
@@ -317,8 +297,9 @@ pcie() {
     else
         status=error
         body+=$'\n\nPCIe 장치 목록을 읽을 수 없습니다.'
-        if [[ $inspection_type == hardware ]]; then
-            write_result 10_other_pci error 'PCIe 장치 목록을 읽을 수 없습니다.' raw/12_pcie-inventory.log
+        if (( collect_inventory )); then
+            cat "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" > "$run_dir/raw/10_other_pci.log"
+            write_result 10_other_pci error 'PCIe 장치 목록을 읽을 수 없습니다.' raw/10_other_pci.log
         fi
         cat "$run_dir/raw/12_pcie-inventory.stderr" >> "$run_dir/$raw"
     fi
@@ -368,9 +349,8 @@ collect_baseline() {
         write_result 08_gpu not_collected '지원되는 PCI 가속기가 감지되지 않았습니다.'
     fi
     capture 09_infiniband rdma_view 30 rdma link show
-    if [[ $inspection_type == software ]]; then capture 10_other_pci pci_other_view 30 lspci -Dnn; fi
     raid 11_raid_status /call/vall show
-    pcie '부하 시험 전'
+    pcie '부하 시험 전' 1
     capture 13_network network_view 30 ip -j address show
     collect_inspection_usb "${excluded_disks[@]}"
     capture 15_psu psu_view 30 ipmitool sensor

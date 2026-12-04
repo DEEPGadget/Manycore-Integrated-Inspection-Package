@@ -43,6 +43,7 @@ case "$1" in
 	Capabilities: [60] Express (v2) Endpoint, MSI 00
 
 0000:05:00.0 Unassigned class [ff00]: Mock Custom PCIe Endpoint [abcd:0001]
+	Physical Slot: 5
 	Capabilities: [60] Express (v2) Endpoint, MSI 00
 
 0000:06:00.0 Non-Volatile memory controller [0108]: Mock NVMe SSD [abcd:0002]
@@ -57,6 +58,14 @@ case "$1" in
 	Capabilities: [60] Express (v2) Endpoint, MSI 00
 
 0000:09:00.0 Ethernet controller [0200]: Mock Onboard Ethernet [8086:0009]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+
+0000:0a:00.0 Non-Essential Instrumentation [1300]: Mock Board Instrumentation [1022:0001]
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+
+0000:0b:00.1 Audio device [0403]: Mock NVIDIA GPU Audio [10de:0002]
+	Physical Slot: 11
 	Capabilities: [60] Express (v2) Endpoint, MSI 00
 
 PCI
@@ -442,7 +451,8 @@ grep -Eq '^RAID +\| 0000:03:00.0 .*\| Mock MegaRAID' "$run_dir/12_pcie.log"
 grep -Eq '^InfiniBand +\| 0000:04:00.0 .*\| Mock InfiniBand Adapter' "$run_dir/12_pcie.log"
 grep -q 'Mock Custom PCIe Endpoint' "$run_dir/12_pcie.log"
 grep -Eq '^NVMe +\| 0000:06:00.0 .*[|] Mock NVMe SSD' "$run_dir/12_pcie.log"
-if grep -q 'Mock Root Port' "$run_dir/12_pcie.log"; then exit 1; fi
+if grep -Eq 'Mock Root Port|Mock Onboard Ethernet|ASPEED Graphics Family|Mock Board Instrumentation|Mock NVIDIA GPU Audio' \
+    "$run_dir/10_other_pci.log" "$run_dir/12_pcie.log"; then exit 1; fi
 grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
 grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"

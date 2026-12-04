@@ -55,8 +55,8 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - NVIDIA 버닝은 `build/projects/gadget-burn/`에서 `make clean` 후 `make`를 실행합니다. 공용 소스와 바이너리는 빌드부터 검수 종료까지 잠금으로 보호하고, 검수별 빌드 로그는 `raw/build-gadget-burn.log`에 남깁니다.
 - `25_burnin.log`는 버닝 요약, `burnin/burn.log`는 줄바꿈을 정리한 GPU 로그입니다. 화면의 제어문자까지 포함한 원본은 `burnin/burn.terminal.log`에 저장합니다.
 - `software/08_gpu.log`에는 NVIDIA GPU의 `nvidia-smi` 화면 아래에 GPU 번호·PCI 주소·시리얼 번호를 기록합니다.
-- HW 검수의 기타 PCIe 목록에는 NVMe, GPU, NPU, InfiniBand/RDMA NIC, RAID/SAS HBA, PCIe 스위치가 표시됩니다. 식별된 메인보드 내장 장치와 검수용 NVMe는 검수 표에서 제외합니다.
-- `software/12_pcie.log`에는 NVIDIA GPU 모델명과 PEX·RAID·InfiniBand·NVMe·NIC 등 PCIe 장치의 이름·주소·링크 상태를 표시합니다. 호스트 브리지, 루트 포트, 테스트용 NVMe는 검수 표에서 제외하며 `raw/12_pcie-inventory.log`에서 확인할 수 있습니다.
+- HW와 SW 검수의 PCIe 표에는 NVMe, GPU, NPU, InfiniBand/RDMA NIC, RAID/SAS HBA 및 PCIe 스위치를 표시합니다. 메인보드 내장 장치와 BMC, GPU 오디오, 검수용 NVMe는 표에서 제외합니다.
+- `software/12_pcie.log`에는 PCIe 장치의 이름·주소·링크 상태와, 물리 슬롯이 확인된 기타 확장 카드를 표시합니다. 전체 PCIe 장치는 `raw/12_pcie-inventory.log`에서 확인할 수 있습니다.
 - `software/19_bios.log`에는 메인보드 모델과 SMBIOS에서 읽은 BIOS 버전·날짜를 표시합니다. ACS와 Resizable BAR 설정은 BIOS 화면에서 확인합니다.
 - `software/33_system_versions.log`에서 OS 배포판, 실행 중인 커널, Python, Docker 및 설치된 가속기 도구의 버전을 한 화면에서 확인할 수 있습니다. 전체 패키지 목록은 `software/attachments/installed-packages.tsv`에 저장합니다.
 - `software/34_additional_packages.log`와 `software/attachments/additional-packages.tsv`에는 OS 기준 목록과 검수 설치 전후 차이에서 확인한 패키지를 제외한 결과가 들어갑니다.
