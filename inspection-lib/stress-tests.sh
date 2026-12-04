@@ -12,16 +12,18 @@ collect_nccl_comparison() {
     local -a settings
     : > "$run_dir/$raw"
     for profile in default p2p; do
-        settings=(env -u NCCL_P2P_DISABLE -u NCCL_P2P_LEVEL -u NCCL_DEBUG_FILE NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,P2P,SHM,NET)
+        settings=(env -u CUDA_VISIBLE_DEVICES -u NCCL_P2P_DISABLE -u NCCL_P2P_LEVEL -u NCCL_DEBUG_FILE
+            NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,P2P,SHM,NET)
+        if [[ -n $burn_gpu_uuids ]]; then settings+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
         label='NCCL 기본 설정'
         if [[ $profile == p2p ]]; then
             settings+=(NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL=SYS)
             label='NCCL P2P 활성 요청 (NCCL_P2P_DISABLE=0, NCCL_P2P_LEVEL=SYS)'
         fi
-        printf '%s · GPU %s장\n' "$label" "$nccl_gpus" >&2
+        printf '%s · GPU %s장 · 대상 %s\n' "$label" "$selected_gpu_count" "$burn_gpus" >&2
         rc=0
         run_command_live 600 "$stdout" "$stderr" "${settings[@]}" "$nccl" \
-            -b 128M -e 4G -f 2 -g "$nccl_gpus" || rc=$?
+            -b 128M -e 4G -f 2 -g "$selected_gpu_count" || rc=$?
         {
             printf '\n=== %s · 종료 코드 %s ===\n' "$label" "$rc"
             cat -- "$stdout" "$stderr"
@@ -38,7 +40,7 @@ collect_nccl_comparison() {
             }
             END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
         ' "$stdout" "$stderr")
-        report+="${report:+$'\n\n'}$label · 종료 코드 $rc"
+        report+="${report:+$'\n\n'}$label · 대상 $burn_gpus · GPU $selected_gpu_count장 · 종료 코드 $rc"
         report+=$'\n'"실제 통신 경로: ${routes:-확인 가능한 경로 로그 없음}"
         report+=$'\n'"$summary"
     done
@@ -92,9 +94,12 @@ memory_plan_summary() {
     fi
 }
 temperatures() {
-    local work=$1
-    printf '유휴 온도 측정 %s\nGPU 유휴 (번호, °C)\n' "$(cat "$work/idle-measured-at.txt")"
-    if [[ -s $work/gpu-idle.csv ]]; then cat "$work/gpu-idle.csv"; else printf '확인 불가\n'; fi
+    local work=$1 nvidia=$2
+    printf '유휴 온도 측정 %s\n' "$(cat "$work/idle-measured-at.txt")"
+    if (( nvidia )); then
+        printf 'GPU 유휴 (번호, °C)\n'
+        if [[ -s $work/gpu-idle.csv ]]; then cat "$work/gpu-idle.csv"; else printf '확인 불가\n'; fi
+    fi
     printf 'CPU 유휴 (°C)\n'
     awk '/^(Tctl|Package id [0-9]+):/ {print; n++} END {if (!n) print "확인 불가"}' "$work/cpu-idle.log"
     if [[ ! -s $work/temperatures.csv ]]; then
@@ -102,8 +107,8 @@ temperatures() {
         return 1
     fi
     printf '\n부하 중 최대 온도\n시계열: burnin/temperatures.csv\n'
-    if [[ -z $burnin ]]; then
-        awk -F, '
+    if [[ -z $burnin ]] || (( ! nvidia )); then
+        awk -F, -v nvidia="$nvidia" '
             NR>1 && NF==4 && $4 ~ /^[0-9]+(\.[0-9]+)?$/ {
                 key=$2 " / " $3
                 if (!(key in peak)) order[++count]=key
@@ -113,8 +118,8 @@ temperatures() {
             END {
                 for (i=1; i<=count; i++) print order[i] " 최대: " peak[order[i]] " °C"
                 if (!seen["CPU"]) print "CPU 최대 온도: 확인 불가"
-                if (!seen["GPU"]) print "GPU 최대 온도: 확인 불가"
-                if (!seen["CPU"] || !seen["GPU"]) exit 1
+                if (nvidia && !seen["GPU"]) print "GPU 최대 온도: 확인 불가"
+                if (!seen["CPU"] || (nvidia && !seen["GPU"])) exit 1
             }' "$work/temperatures.csv"
         return
     fi
@@ -171,11 +176,11 @@ gadget_performance() {
 }
 
 run_burnin() {
-    local work="$run_dir/burnin" burn_pid cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
+    local nvidia=$1 work="$run_dir/burnin" burn_pid= cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
     local burn_output_fd burn_output_pid
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
-    local profile='CPU + RAM + GPU' disk_result='생략' mem_result=0 ram_plan memory_status
-    local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads thermal_watchers=() burn_args=(--skip-version-check)
+    local profile='CPU + RAM' disk_result='생략' mem_result='생략' ram_plan memory_status gpu_target='생략' accelerator=
+    local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads=() thermal_watchers=() burn_args=(--skip-version-check)
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
         previous=$(mktemp -d -- "$run_dir/burnin-previous.XXXXXXXX") || return
@@ -183,7 +188,12 @@ run_burnin() {
         mv -T -- "$work" "$previous/burnin" || return
     fi
     mkdir -- "$work"
-    if (( ${gpu_only:-0} )); then
+    if (( nvidia )); then
+        profile+=' + GPU'
+        gpu_target=$burn_gpus
+        accelerator=GPU
+    fi
+    if (( ! burn_cpu )); then
         profile='NVIDIA GPU 단독'
         mem_result='GPU 단독 모드에서 생략'
         disk_result=$mem_result
@@ -193,9 +203,11 @@ run_burnin() {
         ram_plan=$(memory_plan_summary)
     fi
     timestamp > "$work/idle-measured-at.txt"
-    run_command 30 "$work/gpu-idle.csv" "$work/gpu-idle.stderr" \
-        nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits || :
-    if (( gpu_temp_limit < 75 )) && ! awk -F, -v limit="$gpu_temp_limit" \
+    if (( nvidia )); then
+        run_command 30 "$work/gpu-idle.csv" "$work/gpu-idle.stderr" \
+            nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits || :
+    fi
+    if (( nvidia && gpu_temp_limit < 75 )) && ! awk -F, -v limit="$gpu_temp_limit" \
         -v targets="$burn_gpus" -v detected="$available_gpu_count" '
         {
             gsub(/[[:space:]]/, "", $1); gsub(/[[:space:]]/, "", $2)
@@ -208,17 +220,19 @@ run_burnin() {
         }' "$work/gpu-idle.csv"; then
         thermal_abort=1
         write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
-        if (( ! gpu_only )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
+        if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
         return 0
     fi
     run_command 30 "$work/cpu-idle.log" "$work/cpu-idle.stderr" sensors || :
     printf 'measured_at\tphase\tsensor\ttemperature_c\n' > "$work/dimm-temperatures.tsv"
     dimm_snapshot "$work" idle || :
-    if [[ -z $burnin ]]; then
+    if [[ -z $burnin ]] || (( ! nvidia )); then
         printf 'measured_at,source,sensor,temperature_c\n' > "$work/temperatures.csv"
+    fi
+    if (( nvidia )) && [[ -z $burnin ]]; then
         burn_command+=("$gadget_dir/gadget_burn" -t "$burn_seconds" "-o$work/gadget-burn.csv")
         if [[ $burn_gpus != all ]]; then burn_command+=(-g "$burn_gpus"); fi
-    else
+    elif (( nvidia )); then
         burn_command+=("OUT_ROOT=$work")
         if [[ -n $burn_gpu_uuids ]]; then burn_command+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
         if [[ -n $gadget_dir ]]; then burn_command+=("BURN_DIR=$gadget_dir"); fi
@@ -232,26 +246,28 @@ run_burnin() {
         return 0
     fi
 
-    printf 'NVIDIA 버닝 시작 · 대상 %s · %s초 · 실시간 로그 %s\n' "$burn_gpus" "$burn_seconds" "$work/burn.log" >&2
-    # Keep timeout as the tracked workload PID and drain the log before reading it.
-    exec {burn_output_fd}> >(tee -- "$work/burn.log" >&2)
-    burn_output_pid=$!
-    LC_ALL=C NO_COLOR=1 timeout -k 5 "$((burn_seconds+180))" \
-        bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash \
-        "$work" "${burn_command[@]}" \
-        </dev/null >&"$burn_output_fd" 2>&1 &
-    burn_pid=$!
-    exec {burn_output_fd}>&-
-    active+=("$burn_pid")
-    workloads=("$burn_pid")
-    if (( ! ${gpu_only:-0} )) && [[ -z $burnin ]]; then
+    printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
+    if (( nvidia )); then
+        # Keep timeout as the tracked workload PID and drain the log before reading it.
+        exec {burn_output_fd}> >(tee -- "$work/burn.log" >&2)
+        burn_output_pid=$!
+        LC_ALL=C NO_COLOR=1 timeout -k 5 "$((burn_seconds+180))" \
+            bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash \
+            "$work" "${burn_command[@]}" \
+            </dev/null >&"$burn_output_fd" 2>&1 &
+        burn_pid=$!
+        exec {burn_output_fd}>&-
+        active+=("$burn_pid")
+        workloads+=("$burn_pid")
+    fi
+    if (( burn_cpu )) && { (( ! nvidia )) || [[ -z $burnin ]]; }; then
         LC_ALL=C timeout -k 5 "$((burn_seconds+60))" stress -c "$(nproc)" -t "$burn_seconds" \
             </dev/null > "$work/cpu.log" 2>&1 &
         cpu_pid=$!
         active+=("$cpu_pid")
         workloads+=("$cpu_pid")
     fi
-    if (( ! ${gpu_only:-0} )); then
+    if (( burn_cpu )); then
         LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${mem[@]}" --timeout "${burn_seconds}s" \
             </dev/null > "$work/memory.log" 2>&1 &
         mem_pid=$!
@@ -266,16 +282,18 @@ run_burnin() {
         active+=("$disk_pid")
         workloads+=("$disk_pid")
     fi
-    start_thermal_guard "$work" GPU "${workloads[@]}"
+    start_thermal_guard "$work" "$accelerator" "${workloads[@]}"
     delay=$((burn_seconds / 3))
     (( delay < 1 )) && delay=1
     (( delay > 20 )) && delay=20
     sleep "$delay"
-    if kill -0 "$burn_pid" 2>/dev/null; then pcie 'Burn-In 실행 중'; fi
-    wait "$burn_pid" || burn_rc=$?
-    if ! wait "$burn_output_pid"; then
-        status=error
-        extra+=$'\n버닝 화면 원본 로그 저장 오류'
+    if [[ -n $burn_pid ]]; then
+        if kill -0 "$burn_pid" 2>/dev/null; then pcie 'Burn-In 실행 중'; fi
+        wait "$burn_pid" || burn_rc=$?
+        if ! wait "$burn_output_pid"; then
+            status=error
+            extra+=$'\n버닝 화면 원본 로그 저장 오류'
+        fi
     fi
     if [[ -n $cpu_pid ]]; then wait "$cpu_pid" || cpu_rc=$?; fi
     if [[ -n $mem_pid ]]; then wait "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
@@ -293,18 +311,19 @@ run_burnin() {
         if (( mem_rc || thermal_abort )); then memory_status=error; fi
         write_result 26_memory_test "$memory_status" "$(memory_test_view "$mem_rc")" burnin/memory.log
     fi
-    if [[ -z $burnin ]]; then
+    if (( nvidia )) && [[ -z $burnin ]]; then
         if data=$(gadget_performance "$work/gadget-burn.csv"); then
             extra+=$'\n'"$data"
         else
             status=error
             extra+=$'\nGPU 성능값 미수집 · gadget-burn 원본 확인'
         fi
-    elif grep -q 'GPU 성능값 없음' "$work/burn.log"; then
+    elif (( nvidia )) && grep -q 'GPU 성능값 없음' "$work/burn.log"; then
         status=error
         extra=$'\nGPU 성능값 미수집 · 번인 원본 확인'
     fi
-    raw_files=("$work/burn.log" "$work/cpu-idle.stderr" "$work/gpu-idle.stderr")
+    raw_files=("$work/cpu-idle.stderr")
+    if (( nvidia )); then raw_files+=("$work/burn.log" "$work/gpu-idle.stderr"); fi
     if [[ -n $cpu_pid ]]; then raw_files+=("$work/cpu.log"); fi
     if [[ -n $mem_pid ]]; then raw_files+=("$work/memory.log"); fi
     if (( thermal_abort )); then
@@ -333,16 +352,16 @@ run_burnin() {
             write_result 27_disk_test error "NVMe 측정값 확인 필요 · fio 종료 코드 $disk_rc" burnin/disk.json
         fi
     fi
-    if [[ -n $burnin ]]; then
+    if (( nvidia )) && [[ -n $burnin ]]; then
         for sample in "$work"/burnin_*/GPU_CPU_*.csv; do
             [[ -s $sample ]] || continue
             cp -- "$sample" "$work/temperatures.csv"
             break
         done
     fi
-    if ! thermal=$(temperatures "$work"); then status=error; fi
+    if ! thermal=$(temperatures "$work" "$nvidia"); then status=error; fi
     thermal+=$'\n'"$(dimm_summary "$work")"
-    if [[ ! -s $work/gpu-idle.csv ]] ||
+    if { (( nvidia )) && [[ ! -s $work/gpu-idle.csv ]]; } ||
         ! grep -Eq '^(Tctl|Package id [0-9]+):' "$work/cpu-idle.log"; then
         status=error
     fi
@@ -353,11 +372,13 @@ run_burnin() {
             cat -- "$sample" >&2
         fi
     done
-    printf '[동시 부하 종료] GPU %s · RAM %s · 디스크 %s\n' "$burn_rc" "$mem_result" "$disk_result" >&2
+    local gpu_result='생략'
+    if (( nvidia )); then gpu_result=$burn_rc; fi
+    printf '[동시 부하 종료] GPU %s · RAM %s · 디스크 %s\n' "$gpu_result" "$mem_result" "$disk_result" >&2
     if [[ -n $cpu_pid ]]; then printf '[동시 부하 종료] CPU %s\n' "$cpu_rc" >&2; fi
     if [[ -n $cpu_pid ]]; then extra+=$'\n'"CPU 부하 종료 코드: $cpu_rc"; fi
     write_result 25_burnin "$status" "$(printf '검수 유형: %s | 동시 부하: %s\nGPU 버닝 대상: %s\n요청 시간: %s초\n버닝 종료 코드 %s | Memory %s | Disk %s\n%s\n\n%s%s' \
-        "$inspection_type" "$profile" "$burn_gpus" "$burn_seconds" "$burn_rc" "$mem_result" "$disk_result" \
+        "$inspection_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
         "$ram_plan" "$thermal" "$extra")" raw/25_burnin.log
 }
 
@@ -381,62 +402,44 @@ record_idle_cooldown() {
 }
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0
+    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0
     local -a mem=()
-    if (( ! ${nvme_burn:-0} )); then
-        if [[ ${nvme_mode:-auto} == off ]]; then
-            write_result 27_disk_test not_collected 'NVMe 동시 부하 생략 · --no-nvme-burn'
-        elif [[ $inspection_type == new && $burning == on ]] && (( ! gpu_only && ! burn_only )); then
+    if (( ! nvme_burn )); then
+        if [[ $burning == full ]]; then
             write_result 27_disk_test not_collected '시험 가능한 NVMe 동시 부하 대상 없음'
         else
-            write_result 27_disk_test not_collected '이 검수 모드에서 NVMe 동시 부하 생략'
+            write_result 27_disk_test not_collected "NVMe 동시 부하 생략 · $burning"
         fi
     fi
-    if (( ${gpu_only:-0} )); then
-        run_burnin
-        record_idle_cooldown
-        return
-    fi
-    mem=(stress --vm 1 --vm-bytes "${memory_allocation_mib}M" --vm-keep)
-    if (( ${burn_only:-0} )); then
-        run_burnin
-        clean_scratch
-        record_idle_cooldown
-        return
-    fi
-    if ! has_accelerator nvidia; then
-        if has_accelerator furiosa-rngd && [[ $burning == on ]] && rngd_burn_ready; then
-            record_rngd_burn
-        else
-            write_result 25_burnin not_collected '실행 가능한 가속기 버닝 대상 없음 또는 버닝 생략'
-        fi
-    elif [[ $burning == on ]]; then
-        run_burnin
-        clean_scratch
-        if (( ! thermal_abort )) && has_accelerator furiosa-rngd && rngd_burn_ready; then record_rngd_burn; fi
+    if (( burn_cpu )); then
+        mem=(stress --vm 1 --vm-bytes "${memory_allocation_mib}M" --vm-keep)
     else
-        write_result 25_burnin not_collected '--burning off · 동시 부하 및 온도 측정 생략'
+        write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
+    fi
+    if (( burn_gpu )) && has_accelerator nvidia; then nvidia=1; fi
+    if (( nvidia || burn_cpu || nvme_burn )); then
+        run_burnin "$nvidia"
+        primary_burn=1
+        clean_scratch
+    fi
+    if (( burn_gpu && ! thermal_abort && ! burn_phase_only )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
+        record_rngd_burn "$primary_burn"
+    elif (( ! primary_burn )); then
+        write_result 25_burnin not_collected "실행 가능한 부하 대상 없음 · $burning"
     fi
     record_idle_cooldown
-    if (( thermal_abort )); then
-        if ! has_accelerator nvidia; then
-            write_result 26_memory_test not_collected '버닝 온도 한계에 도달해 RAM 부하를 생략했습니다.'
-        fi
+    if (( burn_phase_only )); then
+        write_result 28_nccl not_collected '초기검수는 NCCL 시험 생략'
+    elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
-        clean_scratch
-        return 0
-    fi
-    if [[ $burning == off ]]; then
-        write_result 26_memory_test not_collected '--burning off · RAM 부하 생략'
+    elif [[ $burning == cpu-only ]]; then
+        write_result 28_nccl not_collected 'cpu-only 프로필에서 NCCL 생략'
     elif ! has_accelerator nvidia; then
-        capture 26_memory_test memory_test_view "$((burn_seconds+60))" "${mem[@]}" --timeout "${burn_seconds}s"
-    fi
-    if ! has_accelerator nvidia; then
         write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
-    elif (( available_gpu_count >= nccl_gpus )); then
+    elif (( selected_gpu_count >= 2 )); then
         collect_nccl_comparison
     else
-        write_result 28_nccl not_collected "NCCL 요청 GPU ${nccl_gpus}개 · 확인된 GPU ${available_gpu_count}개"
+        write_result 28_nccl not_collected "NCCL 시험에는 GPU 2개 이상 필요 · 선택 ${selected_gpu_count}개"
     fi
 }
 

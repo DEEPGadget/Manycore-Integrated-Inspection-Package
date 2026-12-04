@@ -45,19 +45,17 @@ usage() {
 시험 [start / collect --run-tests / step tests]
   --inspection-type TYPE  new | add | rma | other (기본 new)
                           GPU 버닝은 CPU·RAM 동시 부하 포함
-  --nvme-burn             new 검수의 NVMe 동시 부하 요청 (new 기본)
-  --no-nvme-burn          NVMe 동시 부하 생략
-  --burning on|off        동시 버닝 설정 (기본 on)
-  --gpus all|0,2          NVIDIA 버닝 대상 GPU 번호 (기본 all)
+  --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
+                          full: CPU·GPU·RAM·NVMe (new 기본)
+                          no-disk: CPU·GPU·RAM (add/rma/other 기본)
+                          gpu-only: GPU, cpu-only: CPU·RAM, off: 버닝 생략
+  --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
-  --nccl-gpus N           NCCL 시험 GPU 수 (기본 4)
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
-  --gpu-only              NVIDIA GPU 버닝만 실행 (step tests 전용)
-  --burn-only             NVIDIA GPU·CPU·RAM 버닝만 실행 (step tests 전용)
 
   collect --run-tests에서 NVIDIA NCCL 시험에 --nccl FILE 필요.
   같은 S/N의 결과는 start에서 재개할 검수가 없거나 collect를 실행하면 교체됩니다.
@@ -71,15 +69,16 @@ driver= cuda= burnin= nccl= gadget_dir=
 rngd_tool_dir= inspection_build_dir=
 setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
-burn_seconds=3600 nccl_gpus=4 memory_mib=auto
-burn_gpus=all burn_gpu_uuids= available_gpu_count=0
+burn_seconds=3600 memory_mib=auto
+burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
 gpu_temp_limit=75
 idle_seconds=60
-gpu_only=0 burn_only=0 nvme_burn=0 nvme_mode=auto
+burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
+if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
-burning=on inspection_type=new
+burning= inspection_type=new
 step_name=
 
 read_serial() {
@@ -109,6 +108,7 @@ apply_start_defaults() {
 }
 
 parse_options() {
+    local legacy_nvme=
     while (( $# )); do
         local key=$1 field
         case "$key" in
@@ -118,14 +118,13 @@ parse_options() {
             --skip-install)
                 [[ $mode == start ]] || die '--skip-install은 본 검수(start)에서 사용할 수 있습니다.'
                 skip_install=1; shift; continue ;;
-            --gpu-only)
-                [[ $mode == step && $step_name == tests ]] || die '--gpu-only는 step tests에서 사용할 수 있습니다.'
-                gpu_only=1; shift; continue ;;
-            --burn-only)
-                [[ $mode == step && $step_name == tests ]] || die '--burn-only는 step tests에서 사용할 수 있습니다.'
-                burn_only=1; shift; continue ;;
-            --nvme-burn) nvme_mode=on; shift; continue ;;
-            --no-nvme-burn) nvme_mode=off; shift; continue ;;
+            --nvme-burn|--no-nvme-burn)
+                [[ $mode == resume ]] || die "제거된 옵션입니다. --burning으로 부하를 지정하세요. $key"
+                legacy_nvme=$key; shift; continue ;;
+            --nccl-gpus|--test-seconds)
+                [[ $mode == resume ]] || die "제거된 옵션입니다. GPU는 --gpus, 시간은 --burn-seconds로 지정하세요. $key"
+                (( $# >= 2 )) || die "$key 값이 필요합니다."
+                shift 2; continue ;;
             --installed)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 installed=1; shift; continue ;;
@@ -135,14 +134,8 @@ parse_options() {
                 field=rngd_tool_dir ;;
             --sn) field=serial ;;
             --gpus) field=burn_gpus ;;
-            --test-seconds)
-                [[ ${2:-} =~ ^[1-9][0-9]{0,7}$ ]] || die '--test-seconds에 양수 값이 필요합니다.'
-                if [[ $mode != resume ]]; then
-                    printf '%s\n' '버닝 시간은 --burn-seconds로 지정합니다. --test-seconds 값은 적용하지 않습니다.' >&2
-                fi
-                shift 2; continue ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
-            --burnin|--nccl|--setup-workdir|--burn-seconds|--nccl-gpus|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
+            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
                 field=${key#--}; field=${field//-/_} ;;
             *) die "알 수 없는 옵션: $key" ;;
         esac
@@ -150,6 +143,9 @@ parse_options() {
         printf -v "$field" '%s' "$2"
         shift 2
     done
+    if [[ $mode == resume && $burning == on ]]; then
+        case "$legacy_nvme" in --no-nvme-burn) burning=no-disk ;; *) burning= ;; esac
+    fi
 }
 
 require_jq() {
@@ -168,6 +164,8 @@ require_jq() {
 
 run_workflow() {
     local ready=1 item
+    update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \
+        '.burning = $burning | .burn_gpus = $gpus'
     if record_accelerators; then
         prepare_tests || ready=0
     else
@@ -232,6 +230,7 @@ resume() {
         exit 3
     fi
     load_saved_options "$checkpoint"
+    validate_inspection_options
     host=$(jq -r '.hostname' "$manifest")
     run_started_at=$(jq -er '.started_at' "$manifest")
     trap stop_run INT TERM
@@ -247,6 +246,20 @@ require_setup_workdir() {
     [[ -r $setup_script && -d $setup_workdir ]] || die '기존 설치 파일과 작업 디렉터리를 확인하세요.'
 }
 
+resolve_burn_profile() {
+    if [[ -z $burning ]]; then
+        if [[ $inspection_type == new ]]; then burning=full; else burning=no-disk; fi
+    fi
+    burn_gpu=0 burn_cpu=0
+    case "$burning" in
+        full|no-disk) burn_gpu=1; burn_cpu=1 ;;
+        gpu-only) burn_gpu=1 ;;
+        cpu-only) burn_cpu=1 ;;
+        off) ;;
+        *) die '--burning은 full, no-disk, gpu-only, cpu-only, off 중 하나로 지정하세요.' ;;
+    esac
+}
+
 validate_inspection_options() {
     local number
     burning=${burning,,}
@@ -254,19 +267,14 @@ validate_inspection_options() {
     if (( skip_install )) && [[ -n $driver ]]; then
         die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
     fi
-    case "$burning" in on|off) ;; *) die '--burning에 on 또는 off를 지정하세요.' ;; esac
     case "$inspection_type" in new|add|rma|other) ;; *) die '--inspection-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
-    if (( gpu_only && burn_only )); then die '--gpu-only와 --burn-only는 함께 사용할 수 없습니다.'; fi
-    if [[ $nvme_mode == on ]]; then
-        [[ $inspection_type == new && $burning == on && $gpu_only == 0 ]] ||
-            die '--nvme-burn은 new 검수의 동시 버닝에서 사용할 수 있습니다.'
-    fi
+    resolve_burn_profile
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
     case "$os_context" in
         shipping|test-ssd|test|unknown) ;;
         *) die '--os-context에 shipping, test-ssd, test 중 하나를 지정하세요.' ;;
     esac
-    for number in "$burn_seconds" "$nccl_gpus"; do
+    for number in "$burn_seconds"; do
         [[ $number =~ ^[1-9][0-9]{0,7}$ ]] || die '시간과 GPU 수는 양수로 지정하세요.'
     done
     [[ $memory_mib == auto || $memory_mib =~ ^[1-9][0-9]{0,7}$ ]] ||

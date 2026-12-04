@@ -254,7 +254,7 @@ setup() {
     bash /work/run-inspection.sh start --case-id install --sn MOCK8 --os-context test \
         --output "$1" --setup "$base/bin/setup-inspection.sh" --setup-workdir "$2" \
         --driver 580-open --cuda 13.0 --scratch "$base/scratch" \
-        --burn-seconds 3 --idle-seconds 0 --nccl-gpus 8
+        --burn-seconds 3 --idle-seconds 0
 }
 
 verify_files() {
@@ -396,10 +396,10 @@ nccl_path=$(saved_option "$run_dir/.resume.json" --nccl)
 [[ $nccl_path == "$MANYCORE_STORAGE_ROOT/build/"* && -x $nccl_path ]]
 test -z "$(ls -A "$base/scratch")"
 
-CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --gpu-only --gpus 1 \
+CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --burning gpu-only --gpus 1 \
     --burn-seconds 3 --idle-seconds 0 --serial NATIVE-GPU --output "$base/native-tests" --setup-workdir "$base/setup-ok"
 native="$base/native-tests/inspection_NATIVE-GPU"
-jq -e '.steps.gpu_burn.status=="completed" and .items["25_burnin"].status=="collected"' "$native/manifest.json"
+jq -e '.steps.tests.status=="completed" and .items["25_burnin"].status=="collected"' "$native/manifest.json"
 grep -Fxq '1 | 56.50 | 99.9' "$native/25_burnin.log"
 test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
 test ! -e "$native/burnin/cpu.log"
@@ -738,7 +738,7 @@ export MOCK_PCI='0000:20:00.0 1200: 1e52:401e
 0000:30:00.0 1200: 1ed2:0001'
 bash /work/run-inspection.sh collect --case-id npu --sn npu --os-context test --output "$base/npu" \
     --inspection-type ADD --run-tests --memory-mib 64 --burn-seconds 1
-jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].status=="not_collected"
+jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].status=="collected"
     and .items["26_memory_test"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
     "$base/npu/inspection_npu/manifest.json"
 grep -q 'Tenstorrent board' "$base/npu/inspection_npu/08_gpu.log"

@@ -21,9 +21,9 @@ bash run-inspection.sh initial --help
 bash run-inspection.sh initial --gpus 0,2
 ```
 
-신규 검수(`--inspection-type new`)는 GPU·CPU·RAM·NVMe를 기본으로 동시에 시험합니다. NVMe는 부팅 디스크를 제외하고 장비에서 찾은 개수만큼 실행합니다. 쓰기 가능한 마운트에서는 임시 파일로 읽기·쓰기 부하를 가하고, 그 외 장치는 읽기 전용으로 시험합니다. `--no-nvme-burn`은 NVMe 부하 생략, `--scratch DIR`는 쓰기 시험 대상 마운트 범위 제한에 사용합니다.
+동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. `new`의 기본값은 `full`, 그 외 본 검수와 초기검수의 기본값은 `no-disk`입니다. NVMe는 부팅 디스크와 중복 장치를 제외합니다. 쓰기 가능한 마운트는 임시 파일로 읽기·쓰기를 시험하고, 나머지 NVMe는 읽기 전용으로 시험합니다. `--scratch DIR`로 마운트 경로 범위를 제한할 수 있습니다.
 
-`--burn-seconds N`은 GPU·CPU·RAM·NVMe에 공통으로 적용하는 부하 시간입니다. RAM 검수 결과는 동시 버닝의 로그로 작성합니다. 버닝 후 유휴 온도 수집과 NCCL 시험은 별도 단계입니다.
+`--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 선택 GPU가 2장 이상일 때 실행합니다. `cpu-only`와 초기검수는 NCCL을 생략합니다.
 
 ## 결과와 구성
 

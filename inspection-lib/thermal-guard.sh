@@ -11,7 +11,10 @@ thermal_sample() {
                 }' ;;
         GPU)
             LC_ALL=C timeout -k 1 4 nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits 2>/dev/null |
-                awk -F, '{gsub(/[[:space:]]/,"",$2); if ($2 ~ /^[0-9]+(\.[0-9]+)?$/) print "GPU " $1 "\t" $2}' ;;
+                awk -F, -v selection="${burn_gpus:-all}" '
+                    BEGIN {n=split(selection,ids,","); for(i=1;i<=n;i++) selected[ids[i]]=1}
+                    {gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2)}
+                    (selection=="all" || ($1 in selected)) && $2 ~ /^[0-9]+(\.[0-9]+)?$/ {print "GPU " $1 "\t" $2}' ;;
         RNGD)
             LC_ALL=C timeout -k 1 4 furiosa-smi info 2>/dev/null | awk -F'|' '
                 tolower($2) ~ /^[[:space:]]*rngd[[:space:]]*$/ {
@@ -78,12 +81,14 @@ thermal_watch() {
 
 start_thermal_guard() {
     local work=$1 accelerator=$2 entry accelerator_limit=75
+    local -a entries=(CPU:105 DIMM:70)
     shift 2
     if [[ $accelerator == GPU ]]; then accelerator_limit=${gpu_temp_limit:-75}; fi
     if [[ ! -f $work/dimm-temperatures.tsv ]]; then
         printf 'measured_at\tphase\tsensor\ttemperature_c\n' > "$work/dimm-temperatures.tsv"
     fi
-    for entry in CPU:105 "$accelerator:$accelerator_limit" DIMM:70; do
+    if [[ -n $accelerator ]]; then entries+=("$accelerator:$accelerator_limit"); fi
+    for entry in "${entries[@]}"; do
         thermal_watch "$work" "${entry%:*}" "${entry#*:}" "$@" &
         thermal_watchers+=("$!")
         active+=("$!")

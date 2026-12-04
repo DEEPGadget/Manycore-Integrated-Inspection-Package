@@ -75,6 +75,7 @@ rngd_temperatures() {
 }
 
 record_rngd_burn() {
+    local append_result=${1:-0}
     local work="$run_dir/burnin-rngd" raw=raw/25_rngd_burn.log report status=collected pid viewer
     local tools=${rngd_tool_dir:-"$run_dir/rngd-tools"}
     local rngd_load_pid
@@ -113,7 +114,7 @@ record_rngd_burn() {
         cat "$work/thermal-stop.log" >> "$run_dir/$raw"
     fi
     if [[ -s $work/thermal-monitor.log ]]; then cat "$work/thermal-monitor.log" >> "$run_dir/$raw"; fi
-    if has_accelerator nvidia; then
+    if (( append_result )); then
         {
             cat "$run_dir/25_burnin.log"
             printf '\n%s\n' "$report"

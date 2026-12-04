@@ -9,16 +9,12 @@ record_accelerators() {
 save_options() {
     local -a flags=()
     if (( run_tests )); then flags+=(--run-tests); fi
-    case "$nvme_mode" in
-        on) flags+=(--nvme-burn) ;;
-        off) flags+=(--no-nvme-burn) ;;
-    esac
     if (( installed )); then flags+=(--installed); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
-        --nccl-gpus "$nccl_gpus" --memory-mib "$memory_mib" --gpus "$burn_gpus" \
+        --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
         --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" \
         "${flags[@]}" > "$run_dir/.resume.json"
@@ -73,12 +69,12 @@ install_workflow() {
         stage blocked
         return 2
     fi
-    if [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; then
+    if [[ $burning != cpu-only ]] && { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
         write_result 00_prepare error '지원되는 PCI 가속기를 확인할 수 없어 재부팅 전 검수를 중단했습니다.' raw/setup.log
         stage blocked
         return 2
     fi
-    if has_accelerator nvidia && [[ -z $nccl ]]; then
+    if [[ $burning != cpu-only ]] && has_accelerator nvidia && [[ -z $nccl ]]; then
         allocate_inspection_build_dir || return
         nccl="$inspection_build_dir/nccl-tests/build/all_reduce_perf"
         if ! provision_nccl; then
@@ -87,7 +83,7 @@ install_workflow() {
             return 2
         fi
     fi
-    if has_accelerator furiosa-rngd && [[ $burning == on ]]; then
+    if (( burn_gpu )) && has_accelerator furiosa-rngd; then
         local cached_rngd
         if cached_rngd=$(rngd_cached_build); then
             rngd_tool_dir="$cached_rngd/rngd-tools"
@@ -116,7 +112,7 @@ install_workflow() {
 }
 prepare_tests() {
     local tool
-    local -a missing=() required=(stress)
+    local -a missing=() required=()
     if (( ! run_tests )); then
         write_result "${prepare_item:-00_prepare}" collected '기본 수집 모드 · 부하 시험 생략'
         return 0
@@ -125,27 +121,27 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error '부하 시험에는 관리자 권한이 필요합니다.'
         return 1
     fi
-    if (( ! ${gpu_only:-0} )) && { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
+    if [[ $burning != cpu-only ]] && { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
         write_result "${prepare_item:-00_prepare}" error '지원되는 가속기를 확인할 수 없습니다. PCI ID와 장착 상태를 확인하세요.'
         return 1
     fi
-    if (( ${gpu_only:-0} || ${burn_only:-0} )); then
+    if [[ $burning == gpu-only ]] || (( burn_phase_only && burn_gpu )); then
         if ! has_accelerator nvidia; then
             write_result "${prepare_item:-00_prepare}" error '버닝에 필요한 NVIDIA GPU가 없습니다.'
             return 1
         fi
-        if (( gpu_only )); then required=(); fi
-        required+=(nvidia-smi sensors)
-    elif has_accelerator nvidia; then
+    fi
+    if (( burn_cpu )); then required+=(stress sensors); fi
+    if [[ $burning != cpu-only ]] && has_accelerator nvidia; then
         required+=(nvidia-smi)
-        if [[ $burning == on ]]; then required+=(sensors); fi
+        if (( burn_gpu && ! burn_cpu )); then required+=(sensors); fi
     fi
     for tool in "${required[@]}"; do have "$tool" || missing+=("$tool"); done
     if (( ${#missing[@]} )); then
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
         return 1
     fi
-    if (( ${skip_install:-0} )) && [[ $burning == on ]] && has_accelerator furiosa-rngd &&
+    if (( ${skip_install:-0} && burn_gpu )) && has_accelerator furiosa-rngd &&
         ! rngd_burn_ready; then
         local cached_rngd
         if cached_rngd=$(rngd_cached_build); then
@@ -155,28 +151,18 @@ prepare_tests() {
             return 1
         fi
     fi
-    if has_accelerator nvidia && ! prepare_nvidia_tests; then return 1; fi
-    if (( ${gpu_only:-0} )); then
-        write_result "${prepare_item:-00_prepare}" collected 'NVIDIA GPU 단독 버닝 준비 완료'
-        return 0
-    fi
-    if ! prepare_memory_plan; then
+    if [[ $burning != cpu-only ]] && has_accelerator nvidia && ! prepare_nvidia_tests; then return 1; fi
+    if (( burn_cpu )) && ! prepare_memory_plan; then
         write_result "${prepare_item:-00_prepare}" error 'RAM 시험에 사용할 메모리 여유를 확인할 수 없습니다.'
         return 1
     fi
     nvme_burn=0
-    if [[ $inspection_type == new && $burning == on && $nvme_mode != off ]] &&
-        { (( ! burn_only )) || [[ $nvme_mode == on ]]; }; then
-        if has_accelerator nvidia && select_nvme_burn_mounts; then
-            if ! have fio; then
-                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
-                return 1
-            fi
-            nvme_burn=1
-        elif [[ $nvme_mode == on ]]; then
-            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝 대상 또는 NVIDIA 동시 부하 환경을 확인할 수 없습니다.'
+    if [[ $burning == full ]] && select_nvme_burn_mounts; then
+        if ! have fio; then
+            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
             return 1
         fi
+        nvme_burn=1
     fi
     local ready_message="부하 시험 실행 도구 확인 완료 · ${accelerators//$'\n'/, }"
     if (( ${skip_install:-0} )); then ready_message="설치 생략 · $ready_message"; fi
@@ -185,6 +171,7 @@ prepare_tests() {
 
 prepare_nvidia_tests() {
     local detected
+    local -a selected=()
     if ! detected=$(timeout -k 5 30 nvidia-smi -L 2>&1); then
         write_result "${prepare_item:-00_prepare}" error 'nvidia-smi에서 GPU를 조회할 수 없습니다.'
         return 1
@@ -194,27 +181,30 @@ prepare_nvidia_tests() {
         write_result "${prepare_item:-00_prepare}" error '검수에 사용할 NVIDIA GPU가 없습니다.'
         return 1
     fi
-    if [[ $burning == on && $burn_gpus != all ]]; then
+    selected_gpu_count=$available_gpu_count
+    if [[ $burn_gpus != all ]]; then
         if ! burn_gpu_uuids=$(burn_gpu_mask "$detected"); then
             write_result "${prepare_item:-00_prepare}" error "GPU 버닝 대상이 없거나 중복됐습니다. --gpus $burn_gpus"
             return 1
         fi
+        IFS=, read -ra selected <<< "$burn_gpus"
+        selected_gpu_count=${#selected[@]}
     fi
-    if (( ! ${gpu_only:-0} && ! ${burn_only:-0} && available_gpu_count >= nccl_gpus )); then
+    if (( ! burn_phase_only && selected_gpu_count >= 2 )); then
         if (( ${skip_install:-0} )) && [[ -z $nccl ]]; then nccl=$(find_cached_nccl); fi
         if [[ ! -x $nccl ]]; then
             write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-기존 빌드 또는 --nccl FILE을 지정하세요.}"
             return 1
         fi
     fi
-    [[ $burning == on ]] || return 0
+    (( burn_gpu )) || return 0
     if [[ -n $burnin ]]; then
         if [[ ! -f $burnin || ! -x $burnin ]]; then
             write_result "${prepare_item:-00_prepare}" error "GPU 버닝 실행 파일을 찾지 못했습니다. $burnin"
             return 1
         fi
-        if (( ${gpu_only:-0} )) && ! grep -Fq -- '--no-cpu' "$burnin"; then
-            write_result "${prepare_item:-00_prepare}" error 'GPU 단독 실행을 지원하는 --no-cpu 사용자 지정 스크립트가 필요합니다.'
+        if (( ! burn_cpu )) && ! grep -Fq -- '--no-cpu' "$burnin"; then
+            write_result "${prepare_item:-00_prepare}" error 'GPU 단독 실행에는 --no-cpu를 지원하는 버닝 스크립트가 필요합니다.'
             return 1
         fi
     fi

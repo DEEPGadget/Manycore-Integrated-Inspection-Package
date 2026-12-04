@@ -101,26 +101,25 @@ run_independent_step() {
                 return 3
             fi
             run_tests=1
-            if (( gpu_only || burn_only )); then
-                burning=on
-                if (( gpu_only )); then completed_step=gpu_burn; else completed_step=burn; fi
-            fi
+            update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \
+                '.burning = $burning | .burn_gpus = $gpus'
+            if (( burn_phase_only )); then completed_step=burn; fi
             if ! record_accelerators; then
                 write_result 25_burnin error 'lspci로 시험 대상 가속기를 식별할 수 없습니다.'
                 rc=2
             else
-                if (( ! gpu_only && ! burn_only )) && has_accelerator furiosa-rngd && [[ $burning == on ]] && ! rngd_burn_ready &&
+                if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd && ! rngd_burn_ready &&
                     cached_rngd=$(rngd_cached_build); then
                     rngd_tool_dir="$cached_rngd/rngd-tools"
                 fi
-                if (( ! gpu_only && ! burn_only )) && has_accelerator furiosa-rngd && [[ $burning == on ]] && ! rngd_burn_ready; then
+                if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd && ! rngd_burn_ready; then
                     write_result 25_burnin error 'RNGD 버닝 빌드가 없습니다. prepare 또는 setup/build-rngd-burn.sh를 먼저 실행하세요.'
                     rc=2
                 elif prepare_tests; then
-                    if (( ! gpu_only && ! burn_only )); then save_options; fi
+                    if (( ! burn_phase_only )); then save_options; fi
                     stage tests
                     run_stress_tests
-                    if (( gpu_only || burn_only )) && ! jq -e '.items["25_burnin"].status=="collected"' "$manifest" >/dev/null; then
+                    if (( burn_phase_only )) && ! jq -e '.items["25_burnin"].status=="collected"' "$manifest" >/dev/null; then
                         rc=2
                     fi
                 else

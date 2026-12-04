@@ -90,6 +90,7 @@ initial_inspection_usage() {
 
 옵션
   --gpus all|0,2     NVIDIA 버닝 대상 GPU 번호 (기본 all, CPU·RAM과 동시 부하)
+  --burning PROFILE  full | no-disk | gpu-only | cpu-only | off (기본 no-disk)
   --burn-seconds N   버닝 시간 (기본 3600초)
   --idle-seconds N   버닝 후 유휴 온도 수집 60~600초 (기본 60초)
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
@@ -102,7 +103,7 @@ EOF
 
 run_initial_inspection() {
     local -a args=("$@")
-    local seconds=3600 idle_seconds=60 no_burn=0 burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
+    local seconds=3600 idle_seconds=60 profile=no-disk burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
     local selected_gpus=all initial_result_key initial_result_dir
     while (( $# )); do
         case "$1" in
@@ -125,7 +126,10 @@ run_initial_inspection() {
                 fi
                 idle_seconds=$2
                 shift ;;
-            --no-burn) no_burn=1 ;;
+            --burning)
+                case "${2:-}" in full|no-disk|gpu-only|cpu-only|off) profile=$2 ;; *) initial_inspection_usage >&2; return 2 ;; esac
+                shift ;;
+            --no-burn) profile=off ;;
             *) initial_inspection_usage >&2; return 2 ;;
         esac
         shift
@@ -133,11 +137,11 @@ run_initial_inspection() {
     if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" initial "${args[@]}"; fi
     resolve_initial_result_dir "$selected_gpus" || return
     printf '초기 검수 결과 폴더 %s\n' "$initial_result_dir" >&2
-    if (( no_burn )); then
-        printf 'GPU 버닝 생략 · --no-burn 지정\n' >&2
+    if [[ $profile == off ]]; then
+        printf '버닝 생략 · 진단 로그만 수집\n' >&2
         burn_status=생략
     else
-        bash "$script_dir/inspection-lib/stress-tests.sh" --burn-only --gpu-temp-limit 70 \
+        MANYCORE_INITIAL_BURN=1 bash "$script_dir/inspection-lib/stress-tests.sh" --burning "$profile" --gpu-temp-limit 70 \
             --gpus "$selected_gpus" --burn-seconds "$seconds" --idle-seconds "$idle_seconds" --sn "$initial_result_key" \
             --output "$initial_result_dir" || burn_rc=$?
         burn_status=$burn_rc
