@@ -182,7 +182,6 @@ collect_baseline() {
     write_result 04_display manual '화면 출력을 확인하세요.'
     write_result 16_gadgetini manual 'Gadgetini 그래프를 열어 동작을 확인하세요.'
     capture_gadgetini_pwm
-    write_result 19_bios manual 'BIOS 화면에서 ACS 및 Resizable BAR 설정을 확인하세요.'
     capture 05_cpu cpu_view 30 lscpu
     capture 06_memory memory_view 30 dmidecode -t 17
     collect_inspection_storage "${excluded_disks[@]}"

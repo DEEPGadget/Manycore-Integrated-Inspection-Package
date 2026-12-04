@@ -1,7 +1,28 @@
+write_bios_settings() {
+    local raw=$1 details
+    details=$(awk -F ': ' '
+        /^[^[:space:]]/ {section=$0}
+        section=="BIOS Information" {
+            if ($1 ~ /^[[:space:]]+Version$/ && !version) version=$2
+            if ($1 ~ /^[[:space:]]+Release Date$/ && !released) released=$2
+        }
+        section=="Base Board Information" {
+            if ($1 ~ /^[[:space:]]+Manufacturer$/ && !manufacturer) manufacturer=$2
+            if ($1 ~ /^[[:space:]]+Product Name$/ && !model) model=$2
+        }
+        END {
+            if (model) printf "메인보드 | %s%s%s\n",manufacturer,(manufacturer ? " " : ""),model
+            printf "BIOS 버전 | %s\n",(version ? version : "미수집")
+            if (released) printf "BIOS 날짜 | %s\n",released
+        }' "$run_dir/$raw")
+    write_result 19_bios manual "$details"$'\n\n''BIOS 화면에서 ACS 및 Resizable BAR 설정을 확인하세요.' "$raw"
+}
+
 # Optional hardware evidence for the inspection data export.
 capture_inspection_data_hardware() {
-    local gen fields
-    run_command 30 "$run_dir/raw/data-board-cpu.log" "$run_dir/raw/data-board-cpu.stderr" dmidecode -t 0,2,4 || :
+    local gen fields board_data=raw/data-board-cpu.log
+    run_command 30 "$run_dir/$board_data" "$run_dir/raw/data-board-cpu.stderr" dmidecode -t 0,2,4 || :
+    write_bios_settings "$board_data"
     if ! has_accelerator nvidia; then return 0; fi
     for gen in pcie.link.gen.gpucurrent pcie.link.gen.current; do
         fields="index,name,serial,uuid,pci.bus_id,vbios_version,temperature.gpu,$gen,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,ecc.errors.uncorrected.aggregate.total"

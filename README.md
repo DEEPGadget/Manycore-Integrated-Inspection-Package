@@ -50,6 +50,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - Furiosa RNGD 설치와 단독 버닝은 공용 소스와 Rust 빌드를 재사용합니다. 새 빌드는 `build/rngd-burn/<리비전>/rngd-tools/`에 저장하고, 빌드와 버닝에 같은 잠금을 사용합니다.
 - NVIDIA 버닝은 `build/projects/gadget-burn/`에서 `make clean` 후 `make`를 실행합니다. 공용 소스와 바이너리는 빌드부터 검수 종료까지 잠금으로 보호하고, 검수별 빌드 로그는 `raw/build-gadget-burn.log`에 남깁니다.
 - `25_burnin.log`는 버닝 요약, `burnin/burn.log`는 줄바꿈을 정리한 GPU 로그입니다. 화면의 제어문자까지 포함한 원본은 `burnin/burn.terminal.log`에 저장합니다.
+- `software/19_bios.log`에는 메인보드 모델과 SMBIOS에서 읽은 BIOS 버전·날짜를 표시합니다. ACS와 Resizable BAR 설정은 BIOS 화면에서 확인합니다.
 - `software/33_system_versions.log`에서 OS 배포판, 실행 중인 커널, Python, Docker 및 설치된 가속기 도구의 버전을 한 화면에서 확인할 수 있습니다. 전체 패키지 목록은 `software/attachments/installed-packages.tsv`에 저장합니다.
 - `software/34_additional_packages.log`와 `software/attachments/additional-packages.tsv`에는 OS 기준 목록과 검수 설치 전후 차이에서 확인한 패키지를 제외한 결과가 들어갑니다.
 - OS 설치 기록이 없으면 수동 설치 후보만 표시합니다. OS 기본 이미지에서 `bash migrate-packages.sh export > os-baseline.tsv`로 내보낸 목록을 `MANYCORE_OS_BASELINE`에 지정하면 같은 배포판·버전에서 비교 기준으로 사용합니다. 실행 예시는 `sudo env MANYCORE_OS_BASELINE=/path/to/os-baseline.tsv bash run-inspection.sh`입니다.
