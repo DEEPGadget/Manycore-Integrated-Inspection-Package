@@ -2,21 +2,28 @@
 set -euo pipefail
 
 configure_updates() {
-    local unit attempt
+    local unit attempt periodic
     if command -v apt-config >/dev/null; then
         for unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service; do
             if [[ $(systemctl show -p LoadState --value "$unit") == not-found ]]; then continue; fi
             if [[ $unit == *.timer ]]; then systemctl stop "$unit"; fi
             systemctl mask "$unit"
         done
-        cat > /etc/apt/apt.conf.d/99-disable-auto-upgrades <<'APT'
+        (
+            pending=$(mktemp -- /etc/apt/apt.conf.d/.manycore-periodic.XXXXXXXX)
+            trap 'rm -f -- "$pending"' EXIT
+            cat > "$pending" <<'APT'
 APT::Periodic::Enable "0";
 APT::Periodic::Update-Package-Lists "0";
 APT::Periodic::Download-Upgradeable-Packages "0";
 APT::Periodic::Unattended-Upgrade "0";
 APT::Periodic::AutocleanInterval "0";
 APT
-        if [[ $(apt-config shell PERIODIC APT::Periodic::Enable) != "PERIODIC='0';" ]]; then
+            chmod 0644 -- "$pending"
+            mv -fT -- "$pending" /etc/apt/apt.conf.d/99-disable-auto-upgrades
+        )
+        if ! periodic=$(apt-config shell PERIODIC APT::Periodic::Enable) ||
+            [[ ${periodic%;} != "PERIODIC='0'" ]]; then
             printf 'APT 정기 작업 비활성화를 확인할 수 없습니다.\n' >&2
             return 1
         fi
