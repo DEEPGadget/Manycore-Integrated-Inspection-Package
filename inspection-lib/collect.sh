@@ -13,11 +13,12 @@ persistence_view() { printf 'GPU | Persistence Mode\n'; csv_view; }
 memory_view() {
     awk -F': ' '
       function row() { if (size!="" && size!="No Module Installed" && size!="0 MB") {
-        if(!n++) print "슬롯 | 용량 | 속도 | 제조사 | S/N"
-        print slot " | " size " | " speed " | " vendor " | " serial
+        if(!n++) print "슬롯 | Bank Locator | 용량 | 속도 | 제조사 | S/N"
+        print slot " | " (bank=="" ? "-" : bank) " | " size " | " speed " | " vendor " | " serial
       } }
-      /^Memory Device$/ {row(); slot=size=speed=vendor=serial=""}
+      /^Memory Device$/ {row(); slot=bank=size=speed=vendor=serial=""}
       /^[[:space:]]+Locator: / {slot=$2}
+      /^[[:space:]]+Bank Locator: / {bank=$2}
       /^[[:space:]]+Size: / {size=$2}
       /^[[:space:]]+Configured Memory Speed: / {speed=$2}
       /^[[:space:]]+Manufacturer: / {vendor=$2}
