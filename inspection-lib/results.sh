@@ -114,6 +114,20 @@ stage() {
     printf '[%s]\n' "$1" >&2
 }
 
+format_report_log() {
+    LC_ALL=C awk '
+        {
+            gsub(/\033\[[0-?]*[ -/]*[@-~]/, "")
+            gsub(/\033\][^\007\033]*(\007|\033\\)/, "")
+            sub(/\r+$/, "")
+            sub(/^\r+/, "")
+            gsub(/\r+/, "\n")
+            gsub(/[\001-\010\013\014\016-\037\177]/, "")
+            print
+            fflush()
+        }'
+}
+
 write_result() {
     local id=$1 status=$2 body=$3 raw=${4:-} original=${5:-} stamp
     local attachments=${6:-null}
@@ -127,10 +141,9 @@ write_result() {
         fi
         printf '\n'
         if [[ -n $original ]]; then
-            cat -- "$original"
+            format_report_log < "$original"
         else
-            printf '%s\n장비 S/N %s | %s\n\n%s\n' "${titles[$id]}" "$serial_label" "$host" "$body" |
-                LC_ALL=C sed -E $'s/\x1b\\[[0-?]*[ -/]*[@-~]//g;s/\r//g'
+            printf '%s\n장비 S/N %s | %s\n\n%s\n' "${titles[$id]}" "$serial_label" "$host" "$body" | format_report_log
         fi
     } > "$run_dir/.$id.tmp"
     mv -f -- "$run_dir/.$id.tmp" "$run_dir/$id.log"

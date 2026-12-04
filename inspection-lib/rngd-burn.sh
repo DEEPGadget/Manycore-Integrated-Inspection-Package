@@ -117,7 +117,7 @@ record_rngd_burn() {
     if (( append_result )); then
         {
             cat "$run_dir/25_burnin.log"
-            printf '\n%s\n' "$report"
+            printf '\n%s\n' "$report" | format_report_log
         } > "$run_dir/.25_burnin.tmp"
         mv -f -- "$run_dir/.25_burnin.tmp" "$run_dir/25_burnin.log"
         update_manifest --arg status "$status" --arg raw "$raw" '

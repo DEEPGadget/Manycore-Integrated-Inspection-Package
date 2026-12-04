@@ -249,7 +249,10 @@ run_burnin() {
     printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
     if (( nvidia )); then
         # Keep timeout as the tracked workload PID and drain the log before reading it.
-        exec {burn_output_fd}> >(tee -- "$work/burn.log" >&2)
+        exec {burn_output_fd}> >(
+            tee --output-error=warn -- "$work/burn.terminal.log" >(cat >&2) |
+                format_report_log > "$work/burn.log"
+        )
         burn_output_pid=$!
         LC_ALL=C NO_COLOR=1 timeout -k 5 "$((burn_seconds+180))" \
             bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash \
@@ -365,7 +368,14 @@ run_burnin() {
         ! grep -Eq '^(Tctl|Package id [0-9]+):' "$work/cpu-idle.log"; then
         status=error
     fi
-    cat "${raw_files[@]}" > "$run_dir/raw/25_burnin.log"
+    {
+        for sample in "${raw_files[@]}"; do
+            if [[ -s $sample ]]; then
+                printf '\n=== %s ===\n' "${sample##*/}"
+                format_report_log < "$sample"
+            fi
+        done
+    } > "$run_dir/raw/25_burnin.log"
     for sample in "$work"/{cpu,memory}.log; do
         if [[ -s $sample ]]; then
             printf '[동시 부하 로그] %s\n' "${sample##*/}" >&2
