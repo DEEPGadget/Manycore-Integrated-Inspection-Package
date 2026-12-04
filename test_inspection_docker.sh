@@ -215,7 +215,7 @@ EOF
 cat > "$base/bin/make" <<'EOF'
 #!/bin/sh
 case "$2" in
-    */gadget-burn.*)
+    */gadget-burn)
         cd "$2" || exit
         test -f Makefile || exit 1
         if [ "${4:-}" = clean ]; then
@@ -406,6 +406,9 @@ test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
 test ! -e "$native/burnin/cpu.log"
 test ! -e "$native/burnin/memory.log"
 test ! -e "$native/burnin/disk.json"
+test -x "$base/setup-ok/projects/gadget-burn/gadget_burn"
+grep -Fxq "공용 빌드 디렉터리: $base/setup-ok/projects/gadget-burn" "$native/raw/build-gadget-burn.log"
+test -z "$(find "$MANYCORE_STORAGE_ROOT/build" -type d -name 'gadget-burn.*' -print -quit)"
 
 mv "$base/bin/nvidia-smi" "$base/nvidia-smi.saved"
 bash /work/run-inspection.sh collect --case-id docker-basic --serial NO-GPU --os-context test --output "$base/basic"

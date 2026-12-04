@@ -219,7 +219,7 @@ prepare_nvidia_tests() {
 }
 
 rebuild_gadget_burn() {
-    local source_dir="${BURN_DIR:-"$setup_workdir/projects/gadget-burn"}" toolkit phase rc build_command
+    local source_dir="${BURN_DIR:-"$setup_workdir/projects/gadget-burn"}" toolkit phase rc build_command out err
     local raw=raw/build-gadget-burn.log
     local checkout_log=raw/setup-gadget-burn.log
     local -a make_args
@@ -240,11 +240,11 @@ rebuild_gadget_burn() {
         write_result "${prepare_item:-00_prepare}" error "gadget-burn 소스의 Makefile이 없습니다. $source_dir"
         return 1
     fi
-    allocate_inspection_build_dir || return
-    gadget_dir=$(mktemp -d -- "$inspection_build_dir/gadget-burn.XXXXXXXX") || return
-    printf '소스: %s\n빌드 디렉터리: %s\n' "$source_dir" "$gadget_dir" > "$run_dir/$raw"
-    if ! cp -a -- "$source_dir/." "$gadget_dir/" 2>> "$run_dir/$raw"; then
-        write_result "${prepare_item:-00_prepare}" error 'gadget-burn 소스 복사 실패' "$raw"
+    gadget_dir=$(realpath -e -- "$source_dir") || return
+    printf '공용 빌드 디렉터리: %s\n' "$gadget_dir" > "$run_dir/$raw"
+    # Hold the lock through execution so another inspection cannot clean this binary while in use.
+    if ! exec {gadget_build_lock}< "$gadget_dir" || ! flock -xn "$gadget_build_lock"; then
+        write_result "${prepare_item:-00_prepare}" error "다른 검수에서 gadget-burn 빌드 또는 버닝을 진행 중입니다. $gadget_dir" "$raw"
         return 1
     fi
     toolkit=$(cuda_path)
@@ -254,9 +254,12 @@ rebuild_gadget_burn() {
         if [[ $phase == clean ]]; then make_args+=(clean); build_command='make clean'; fi
         printf '\n[gadget-burn] %s\n' "$build_command" | tee -a "$run_dir/$raw" >&2
         rc=0
-        run_command_live 1800 "$gadget_dir/.make.stdout" "$gadget_dir/.make.stderr" \
+        out="$run_dir/raw/.gadget-$phase.stdout"
+        err="$run_dir/raw/.gadget-$phase.stderr"
+        run_command_live 1800 "$out" "$err" \
             env "PATH=$toolkit/bin:$PATH" make "${make_args[@]}" || rc=$?
-        cat "$gadget_dir/.make.stdout" "$gadget_dir/.make.stderr" >> "$run_dir/$raw"
+        cat "$out" "$err" >> "$run_dir/$raw"
+        rm -f -- "$out" "$err"
         if (( rc )); then
             write_result "${prepare_item:-00_prepare}" error "gadget-burn $build_command 실패 · 원본 로그 확인" "$raw"
             return 1
