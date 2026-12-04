@@ -18,7 +18,7 @@ save_options() {
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
-        --test-seconds "$test_seconds" --nccl-gpus "$nccl_gpus" --memory-mib "$memory_mib" --gpus "$burn_gpus" \
+        --nccl-gpus "$nccl_gpus" --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
         --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" \
         "${flags[@]}" > "$run_dir/.resume.json"

@@ -46,7 +46,7 @@ collect_nccl_comparison() {
     write_result 28_nccl "$status" "$report" "$raw"
 }
 memory_test_view() {
-    printf '실행 시간: %s초\n종료 코드: 0\n' "$test_seconds"
+    printf '요청 시간: %s초\n종료 코드: %s\n' "$burn_seconds" "${1:-0}"
     memory_plan_summary
 }
 
@@ -174,7 +174,7 @@ run_burnin() {
     local work="$run_dir/burnin" burn_pid cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
     local burn_output_fd burn_output_pid
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
-    local profile='CPU + RAM + GPU' disk_result='생략' mem_result=0 ram_plan
+    local profile='CPU + RAM + GPU' disk_result='생략' mem_result=0 ram_plan memory_status
     local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads thermal_watchers=() burn_args=(--skip-version-check)
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
@@ -208,6 +208,7 @@ run_burnin() {
         }' "$work/gpu-idle.csv"; then
         thermal_abort=1
         write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
+        if (( ! gpu_only )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
         return 0
     fi
     run_command 30 "$work/cpu-idle.log" "$work/cpu-idle.stderr" sensors || :
@@ -226,6 +227,7 @@ run_burnin() {
     if (( ${nvme_burn:-0} )) && ! write_nvme_burn_jobs "$work/nvme.fio"; then
         clean_scratch
         write_result 25_burnin error 'NVMe 시험 파일을 준비할 수 없어 버닝을 시작하지 않았습니다.'
+        write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'
         write_result 27_disk_test error 'NVMe 시험 파일 준비 실패'
         return 0
     fi
@@ -286,6 +288,11 @@ run_burnin() {
     active=()
 
     if (( burn_rc || cpu_rc || mem_rc || disk_rc )); then status=error; fi
+    if [[ -n $mem_pid ]]; then
+        memory_status=collected
+        if (( mem_rc || thermal_abort )); then memory_status=error; fi
+        write_result 26_memory_test "$memory_status" "$(memory_test_view "$mem_rc")" burnin/memory.log
+    fi
     if [[ -z $burnin ]]; then
         if data=$(gadget_performance "$work/gadget-burn.csv"); then
             extra+=$'\n'"$data"
@@ -374,7 +381,7 @@ record_idle_cooldown() {
 }
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 item
+    local thermal_abort=0 burn_ran=0
     local -a mem=()
     if (( ! ${nvme_burn:-0} )); then
         if [[ ${nvme_mode:-auto} == off ]]; then
@@ -412,13 +419,18 @@ run_stress_tests() {
     fi
     record_idle_cooldown
     if (( thermal_abort )); then
-        for item in 26_memory_test 28_nccl; do
-            write_result "$item" not_collected '버닝 온도 한계에 도달해 이후 부하 시험을 생략했습니다.'
-        done
+        if ! has_accelerator nvidia; then
+            write_result 26_memory_test not_collected '버닝 온도 한계에 도달해 RAM 부하를 생략했습니다.'
+        fi
+        write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
         clean_scratch
         return 0
     fi
-    capture 26_memory_test memory_test_view "$((test_seconds+60))" "${mem[@]}" --timeout "${test_seconds}s"
+    if [[ $burning == off ]]; then
+        write_result 26_memory_test not_collected '--burning off · RAM 부하 생략'
+    elif ! has_accelerator nvidia; then
+        capture 26_memory_test memory_test_view "$((burn_seconds+60))" "${mem[@]}" --timeout "${burn_seconds}s"
+    fi
     if ! has_accelerator nvidia; then
         write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
     elif (( available_gpu_count >= nccl_gpus )); then

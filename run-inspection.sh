@@ -50,9 +50,8 @@ usage() {
   --burning on|off        동시 버닝 설정 (기본 on)
   --gpus all|0,2          NVIDIA 버닝 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
-  --burn-seconds N        버닝 시간 (기본 3600초)
+  --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
-  --test-seconds N        개별 RAM 시험 시간 (기본 300초)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
   --nccl-gpus N           NCCL 시험 GPU 수 (기본 4)
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
@@ -72,7 +71,7 @@ driver= cuda= burnin= nccl= gadget_dir=
 rngd_tool_dir= inspection_build_dir=
 setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
-burn_seconds=3600 test_seconds=300 nccl_gpus=4 memory_mib=auto
+burn_seconds=3600 nccl_gpus=4 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0
 gpu_temp_limit=75
 idle_seconds=60
@@ -136,8 +135,14 @@ parse_options() {
                 field=rngd_tool_dir ;;
             --sn) field=serial ;;
             --gpus) field=burn_gpus ;;
+            --test-seconds)
+                [[ ${2:-} =~ ^[1-9][0-9]{0,7}$ ]] || die '--test-seconds에 양수 값이 필요합니다.'
+                if [[ $mode != resume ]]; then
+                    printf '%s\n' '버닝 시간은 --burn-seconds로 지정합니다. --test-seconds 값은 적용하지 않습니다.' >&2
+                fi
+                shift 2; continue ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
-            --burnin|--nccl|--setup-workdir|--burn-seconds|--test-seconds|--nccl-gpus|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
+            --burnin|--nccl|--setup-workdir|--burn-seconds|--nccl-gpus|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
                 field=${key#--}; field=${field//-/_} ;;
             *) die "알 수 없는 옵션: $key" ;;
         esac
@@ -261,7 +266,7 @@ validate_inspection_options() {
         shipping|test-ssd|test|unknown) ;;
         *) die '--os-context에 shipping, test-ssd, test 중 하나를 지정하세요.' ;;
     esac
-    for number in "$burn_seconds" "$test_seconds" "$nccl_gpus"; do
+    for number in "$burn_seconds" "$nccl_gpus"; do
         [[ $number =~ ^[1-9][0-9]{0,7}$ ]] || die '시간과 GPU 수는 양수로 지정하세요.'
     done
     [[ $memory_mib == auto || $memory_mib =~ ^[1-9][0-9]{0,7}$ ]] ||

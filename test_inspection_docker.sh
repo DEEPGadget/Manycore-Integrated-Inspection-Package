@@ -254,7 +254,7 @@ setup() {
     bash /work/run-inspection.sh start --case-id install --sn MOCK8 --os-context test \
         --output "$1" --setup "$base/bin/setup-inspection.sh" --setup-workdir "$2" \
         --driver 580-open --cuda 13.0 --scratch "$base/scratch" \
-        --burn-seconds 3 --idle-seconds 0 --test-seconds 1 --nccl-gpus 8
+        --burn-seconds 3 --idle-seconds 0 --nccl-gpus 8
 }
 
 verify_files() {
@@ -530,7 +530,7 @@ for type in ADD RMA; do
     if [ "$type" = RMA ]; then dimm_absent=1; fi
     MOCK_DIMM_ABSENT=$dimm_absent bash /work/run-inspection.sh collect --case-id "$type" --sn "$type" --os-context test \
         --output "$base/profiles" --inspection-type "$type" --run-tests \
-        --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0 --test-seconds 1
+        --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
     profile="$base/profiles/inspection_$type"
     grep -q '^burn 3 5' "$MOCK_LOAD_TRACE"
     test "$(wc -l < "$MOCK_LOAD_TRACE")" -eq 1
@@ -544,7 +544,7 @@ grep -Fq '미수집 · 읽을 수 있는 DIMM 온도 센서 없음' "$base/profi
 : > "$MOCK_LOAD_TRACE"
 bash /work/run-inspection.sh collect --case-id off --sn off --os-context test \
     --output "$base/profiles" --inspection-type RMA --burning off --run-tests \
-    --nccl "$base/bin/nccl" --test-seconds 1
+    --nccl "$base/bin/nccl"
 test ! -s "$MOCK_LOAD_TRACE"
 test ! -d "$base/profiles/inspection_off/burnin"
 jq -e '.burning=="off" and .items["25_burnin"].status=="not_collected"
@@ -558,7 +558,7 @@ for target in all 1,3; do
     : > "$MOCK_RAM_TRACE"
     CUDA_VISIBLE_DEVICES=7 bash /work/run-inspection.sh collect --case-id "$target" --sn "$target" \
         --os-context test --output "$base/gpu-targets" --inspection-type ADD --run-tests \
-        --gpus "$target" --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0 --test-seconds 1
+        --gpus "$target" --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
     if [ "$target" = all ]; then
         profile="$base/gpu-targets/inspection_all"
         test "$(cat "$MOCK_BURN_MASK_TRACE")" = unset
@@ -570,20 +570,20 @@ for target in all 1,3; do
     awk '/RAM 용량 기준:/ {if ($4*80/100 < $8 || int($4*80/100) != $8 || $13 > $8 || $13 <= 0) exit 1; found=1}
          END {if (!found) exit 1}' "$profile/25_burnin.log"
     allocated=$(sed -nE 's/.*부하 할당: ([0-9]+) MiB/\1/p' "$profile/25_burnin.log")
-    test "$(grep -c -- "--vm-bytes ${allocated}M --vm-keep" "$MOCK_RAM_TRACE")" -eq 2
+    test "$(grep -c -- "--vm-bytes ${allocated}M --vm-keep --timeout 3s" "$MOCK_RAM_TRACE")" -eq 1
 done
 : > "$MOCK_BURN_MASK_TRACE"
 code=0
 bash /work/run-inspection.sh collect --case-id missing-gpu --sn missing-gpu --os-context test \
     --output "$base/gpu-targets" --inspection-type ADD --run-tests --gpus 99 \
-    --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0 --test-seconds 1 || code=$?
+    --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0 || code=$?
 test "$code" -eq 2
 test ! -s "$MOCK_BURN_MASK_TRACE"
 : > "$MOCK_RAM_TRACE"
 MOCK_GPU_COUNT=1 bash /work/run-inspection.sh collect --case-id single --sn single --os-context test \
     --output "$base/gpu-targets" --inspection-type ADD --run-tests --gpus 0 --memory-mib 64 \
-    --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0 --test-seconds 1
-test "$(grep -c -- '--vm-bytes 64M --vm-keep' "$MOCK_RAM_TRACE")" -eq 2
+    --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
+test "$(grep -c -- '--vm-bytes 64M --vm-keep --timeout 3s' "$MOCK_RAM_TRACE")" -eq 1
 jq -e '.items["25_burnin"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
     "$base/gpu-targets/inspection_single/manifest.json"
 unset MOCK_BURN_MASK_TRACE MOCK_RAM_TRACE
@@ -737,7 +737,7 @@ chmod +x "$base/bin/tt-smi" "$base/bin/furiosa-smi"
 export MOCK_PCI='0000:20:00.0 1200: 1e52:401e
 0000:30:00.0 1200: 1ed2:0001'
 bash /work/run-inspection.sh collect --case-id npu --sn npu --os-context test --output "$base/npu" \
-    --inspection-type ADD --run-tests --memory-mib 64 --test-seconds 1
+    --inspection-type ADD --run-tests --memory-mib 64 --burn-seconds 1
 jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].status=="not_collected"
     and .items["26_memory_test"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
     "$base/npu/inspection_npu/manifest.json"
@@ -790,7 +790,7 @@ for profile in npu-only mixed; do
     code=0
     invocation=(--sn "$profile" --inspection-type ADD \
         --output "$base/end-to-end" --setup "$base/driver-setup/setup-inspection.sh" \
-        --setup-workdir "$base/driver-setup" --burn-seconds 3 --idle-seconds 0 --test-seconds 1 --memory-mib 64)
+        --setup-workdir "$base/driver-setup" --burn-seconds 3 --idle-seconds 0 --memory-mib 64)
     bash /work/run-inspection.sh "${invocation[@]}" || code=$?
     test "$code" -eq 3
     unset MOCK_INSPECTION_HOST
