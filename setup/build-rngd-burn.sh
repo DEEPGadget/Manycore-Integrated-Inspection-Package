@@ -3,18 +3,24 @@
 furiosa_opt_revision=96cfc0681d1f88758e2cdac05267943eddb4e01c
 
 provision_rngd_burn() {
-    local tools=${rngd_tool_dir:-"$run_dir/rngd-tools"} raw="$run_dir/raw/setup-rngd-burn.log" rc=0
-    mkdir -p -- "$tools/home"
+    local tools=$1 raw=$2 rc=0
+    mkdir -p -- "$tools/home" || return
     run_command_live 7200 "$raw" "$tools/setup.stderr" env GIT_TERMINAL_PROMPT=0 "HOME=$tools/home" \
         "CARGO_HOME=$tools/home/.cargo" "RUSTUP_HOME=$tools/home/.rustup" "PATH=$tools/home/.cargo/bin:$PATH" \
         bash -euo pipefail -c '
             tools=$1
-            git clone --depth=1 --branch v0.7.0 https://github.com/furiosa-ai/furiosa-opt.git "$tools/furiosa-opt"
-            [[ $(git -C "$tools/furiosa-opt" rev-parse HEAD) == "$2" ]]
-            git init "$tools/rngd-burn"
-            git -C "$tools/rngd-burn" fetch --depth=1 https://github.com/DEEPGadget/rngd-burn.git "$3"
-            git -C "$tools/rngd-burn" checkout --detach FETCH_HEAD
-            [[ $(git -C "$tools/rngd-burn" rev-parse HEAD) == "$3" ]]
+            checkout() {
+                local directory=$1 url=$2 revision=$3 ref=${4:-$3}
+                if [[ $(git -C "$directory" rev-parse HEAD 2>/dev/null) != "$revision" ]]; then
+                    git init "$directory"
+                    git -C "$directory" fetch --depth=1 "$url" "$ref"
+                    git -C "$directory" checkout --detach FETCH_HEAD
+                fi
+                [[ $(git -C "$directory" rev-parse HEAD) == "$revision" ]]
+            }
+            checkout "$tools/furiosa-opt" https://github.com/furiosa-ai/furiosa-opt.git "$2" \
+                refs/tags/v0.7.0:refs/tags/v0.7.0
+            checkout "$tools/rngd-burn" https://github.com/DEEPGadget/rngd-burn.git "$3"
             cd -- "$tools/rngd-burn"
             # The latest cargo-binstall may require a newer rustc than the pinned nightly.
             if [[ ! -x $CARGO_HOME/bin/cargo-binstall ]]; then
@@ -34,9 +40,45 @@ provision_rngd_burn() {
             CARGO_TARGET_DIR=target/npu cargo furiosa-opt build --bin npu_burn --release
             test -x target/npu/release/npu_burn
         ' bash "$tools" "$furiosa_opt_revision" "$rngd_build_revision" || rc=$?
-    cat "$tools/setup.stderr" >> "$raw"
+    cat "$tools/setup.stderr" >> "$raw" || return
     return "$rc"
 }
+
+provision_shared_rngd_burn() (
+    local report=${1:-} cache raw prepared= package
+    ensure_manycore_dir "$manycore_storage_root" || return
+    ensure_manycore_dir "$manycore_build_dir" || return
+    lock_rngd_build || {
+        printf '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.\n' >&2
+        return 1
+    }
+    cache=$(rngd_cache_path)
+    raw="$cache/raw/setup-rngd-burn.log"
+    prepared=$(rngd_cached_build) || prepared=
+    if [[ -z $prepared ]]; then
+        printf '공용 RNGD 버닝 도구를 빌드합니다. %s\n' "$cache" >&2
+        if (( EUID != 0 )); then
+            for package in build-essential libclang-dev gcc-aarch64-linux-gnu git curl; do
+                if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || :) != 'install ok installed' ]]; then
+                    sudo -v || return
+                    break
+                fi
+            done
+        fi
+        ensure_manycore_dir "$manycore_build_dir/rngd-burn" || return
+        ensure_manycore_dir "$cache" || return
+        mkdir -p -- "$cache/raw" || return
+        if ! provision_rngd_burn "$cache/rngd-tools" "$raw"; then
+            if [[ -n $report ]]; then cp -- "$raw" "$report"; fi
+            printf 'RNGD 빌드 실패 · %s\n' "$raw" >&2
+            return 1
+        fi
+        printf 'shared\n' > "$cache/prepared-build" || return
+        prepared=$cache
+    fi
+    if [[ -n $report ]]; then cp -- "$prepared/raw/setup-rngd-burn.log" "$report" || return; fi
+    printf '공용 RNGD 버닝 도구 준비 완료 · %s/rngd-tools/rngd-burn\n' "$prepared" >&2
+)
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
@@ -49,7 +91,7 @@ source "$script_dir/../inspection-lib/rngd-burn.sh"
 umask 027
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
-    printf 'Usage: bash setup/build-rngd-burn.sh\nBuilds and caches rngd-burn for the current user without starting a workload.\n'
+    printf 'Usage: bash setup/build-rngd-burn.sh\nBuilds and caches the shared rngd-burn tool without starting a workload.\n'
     exit 0
 fi
 if (( $# )); then
@@ -57,29 +99,4 @@ if (( $# )); then
     exit 2
 fi
 
-cache=$(rngd_cache_path)
-ensure_manycore_dir "$manycore_storage_root"
-ensure_manycore_dir "$manycore_build_dir"
-mkdir -p -- "$cache"
-exec {cache_lock}>> "$cache/build.lock"
-flock -x "$cache_lock"
-
-if ! run_dir=$(rngd_cached_build); then
-    printf 'RNGD 버닝 도구를 빌드합니다.\n'
-    if (( EUID != 0 )); then
-        for package in build-essential libclang-dev gcc-aarch64-linux-gnu git curl; do
-            if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || :) != 'install ok installed' ]]; then
-                sudo -v
-                break
-            fi
-        done
-    fi
-    run_dir=$(mktemp -d -- "$cache/build.XXXXXXXX")
-    mkdir -- "$run_dir/raw"
-    if ! provision_rngd_burn; then
-        printf 'RNGD 빌드 실패 · %s/raw/setup-rngd-burn.log\n' "$run_dir" >&2
-        exit 2
-    fi
-    printf '%s\n' "${run_dir##*/}" > "$cache/prepared-build"
-fi
-printf 'RNGD 버닝 도구 준비 완료 · %s\n' "$run_dir/rngd-tools/rngd-burn"
+if ! provision_shared_rngd_burn; then exit 2; fi

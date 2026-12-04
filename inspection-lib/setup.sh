@@ -88,18 +88,12 @@ install_workflow() {
         fi
     fi
     if (( burn_gpu )) && has_accelerator furiosa-rngd; then
-        local cached_rngd
-        if cached_rngd=$(rngd_cached_build); then
-            rngd_tool_dir="$cached_rngd/rngd-tools"
-        else
-            allocate_inspection_build_dir || return
-            rngd_tool_dir="$inspection_build_dir/rngd-tools"
-        fi
-        if [[ -z $cached_rngd ]] && ! provision_rngd_burn; then
+        if ! provision_shared_rngd_burn "$run_dir/raw/setup-rngd-burn.log"; then
             write_result 00_prepare error 'RNGD 버닝 준비 실패 · 원본: raw/setup-rngd-burn.log' raw/setup-rngd-burn.log
             stage blocked
             return 2
         fi
+        rngd_tool_dir=$(rngd_cached_build)/rngd-tools
     fi
     installed=1
     save_options
@@ -145,13 +139,15 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
         return 1
     fi
-    if (( ${skip_install:-0} && burn_gpu )) && has_accelerator furiosa-rngd &&
-        ! rngd_burn_ready; then
+    if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd; then
         local cached_rngd
-        if cached_rngd=$(rngd_cached_build); then
-            rngd_tool_dir="$cached_rngd/rngd-tools"
-        else
-            write_result "${prepare_item:-00_prepare}" error '설치 생략 모드에서 사용할 기존 RNGD 버닝 빌드를 찾을 수 없습니다.'
+        if [[ -d $manycore_build_dir ]] && ! lock_rngd_build; then
+            write_result "${prepare_item:-00_prepare}" error '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.'
+            return 1
+        fi
+        if cached_rngd=$(rngd_cached_build); then rngd_tool_dir="$cached_rngd/rngd-tools"; fi
+        if ! rngd_burn_ready && [[ $mode != collect ]]; then
+            write_result "${prepare_item:-00_prepare}" error 'RNGD 버닝 빌드가 없습니다. prepare 또는 setup/build-rngd-burn.sh를 먼저 실행하세요.'
             return 1
         fi
     fi

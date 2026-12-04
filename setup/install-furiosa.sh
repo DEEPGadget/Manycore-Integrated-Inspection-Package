@@ -57,7 +57,8 @@ install_furiosa_model() {
         "$driver" "$tool" "${extra[@]}" || return
     if [[ $model == rngd ]] && (( ! driver_only )); then
         if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
-            sudo -H -u "$SUDO_USER" -- bash "$script_dir/build-rngd-burn.sh"
+            sudo -H -u "$SUDO_USER" -- env "MANYCORE_STORAGE_ROOT=$manycore_storage_root" \
+                bash "$script_dir/build-rngd-burn.sh"
         else
             bash "$script_dir/build-rngd-burn.sh"
         fi

@@ -41,7 +41,7 @@ record_step_completion() {
 }
 
 run_independent_step() {
-    local step=$1 previous_state=prepare installed_boot= rc=0 cached_rngd default_scratch=$scratch completed_step=$1
+    local step=$1 previous_state=prepare installed_boot= rc=0 default_scratch=$scratch completed_step=$1
     local prepare_item=25_burnin
     shift
     if [[ $output == "$manycore_result_dir" ]]; then
@@ -116,14 +116,7 @@ run_independent_step() {
                 write_result 25_burnin error 'lspci로 시험 대상 가속기를 식별할 수 없습니다.'
                 rc=2
             else
-                if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd && ! rngd_burn_ready &&
-                    cached_rngd=$(rngd_cached_build); then
-                    rngd_tool_dir="$cached_rngd/rngd-tools"
-                fi
-                if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd && ! rngd_burn_ready; then
-                    write_result 25_burnin error 'RNGD 버닝 빌드가 없습니다. prepare 또는 setup/build-rngd-burn.sh를 먼저 실행하세요.'
-                    rc=2
-                elif prepare_tests; then
+                if prepare_tests; then
                     if (( ! burn_phase_only )); then save_options; fi
                     stage tests
                     run_stress_tests

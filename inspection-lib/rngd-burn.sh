@@ -6,13 +6,23 @@ rngd_cache_path() {
     printf '%s/rngd-burn/%s\n' "$manycore_build_dir" "$rngd_build_revision"
 }
 
+# Use the same lock for both entry points and for pending runs with old build paths.
+lock_rngd_build() {
+    exec {rngd_build_lock}< "$manycore_build_dir" && flock -xn "$rngd_build_lock"
+}
+
 rngd_cached_build() {
     local cache build_name run_dir rngd_tool_dir=
     cache=$(rngd_cache_path)
     [[ -r $cache/prepared-build ]] || return 1
     IFS= read -r build_name < "$cache/prepared-build" || return 1
-    [[ $build_name =~ ^build\.[a-zA-Z0-9]+$ ]] || return 1
-    run_dir="$cache/$build_name"
+    if [[ $build_name == shared ]]; then
+        run_dir="$cache"
+    elif [[ $build_name =~ ^build\.[a-zA-Z0-9]+$ ]]; then
+        run_dir="$cache/$build_name"
+    else
+        return 1
+    fi
     rngd_burn_ready || return 1
     printf '%s\n' "$run_dir"
 }
@@ -204,6 +214,8 @@ for ((chip=0; chip<chip_count; chip++)); do
     done
 done
 
+[[ -d $manycore_build_dir ]] || die "RNGD 버닝 도구가 준비되지 않았습니다. 먼저 bash setup/build-rngd-burn.sh를 실행하세요."
+lock_rngd_build || die "다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다."
 run_dir=$(rngd_cached_build) || die "RNGD 버닝 도구가 준비되지 않았습니다. 먼저 bash setup/build-rngd-burn.sh를 실행하세요."
 cp -- "$run_dir/raw/setup-rngd-burn.log" "$result/"
 

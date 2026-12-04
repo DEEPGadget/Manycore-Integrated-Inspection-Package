@@ -194,6 +194,7 @@ case "$1" in
       mkdir -p "$6"
       ;;
     -C) shift; cd "$1"; shift; case "$*" in
+      "fetch --depth=1 https://github.com/furiosa-ai/furiosa-opt.git refs/tags/v0.7.0:refs/tags/v0.7.0") : ;;
       "fetch --depth=1 https://github.com/NVIDIA/nccl-tests.git afd59abab774a6a4b492eb344bd0c845a0b7bb4d"|"checkout --detach FETCH_HEAD") : ;;
       "fetch --depth=1 https://github.com/DEEPGadget/rngd-burn.git d37643e7812edcc34724bd68bb4e586ae845d06f")
         cp "$MOCK_BIN/setup-furiosa-opt.sh" "$MOCK_BIN/burn.sh" .
@@ -336,8 +337,8 @@ test ! -e "$base/bin/reboot-calls"
 manifest=$(find "$base/install ok" -name manifest.json)
 run_dir=$(dirname "$manifest")
 test "$(basename "$(dirname "$run_dir")")" = raw
-test "$(basename "${run_dir%/*}")" = inspection_MOCK8
-unit="/etc/systemd/system/manycore-$(basename "${run_dir%/*}").service"
+test "$(basename "${run_dir%/raw/*}")" = inspection_MOCK8
+unit="/etc/systemd/system/manycore-$(basename "${run_dir%/raw/*}").service"
 test ! -e "$unit"
 test ! -e "$base/bin/service-calls"
 wait_status=0
@@ -828,7 +829,7 @@ for profile in npu-only mixed; do
     grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi' "$DRIVER_TRACE"
     grep -q '^apt-get install -y furiosa-driver-rngd furiosa-smi ' "$DRIVER_TRACE"
     rngd_path=$(saved_option "$dir/.resume.json" --rngd-tool-dir)
-    [[ $rngd_path == "$MANYCORE_STORAGE_ROOT/build/"* && -x $rngd_path/rngd-burn/target/npu/release/npu_burn ]]
+    [[ $rngd_path == "$MANYCORE_STORAGE_ROOT/build/rngd-burn/"*/rngd-tools && -x $rngd_path/rngd-burn/target/npu/release/npu_burn ]]
     grep -q 'Toolchain 0.7.0 prepared' "$dir/raw/setup-rngd-burn.log"
     if [ "$profile" = npu-only ]; then
         jq -e '.hostname=="test-ssd" and .os_context=="test-ssd"' "$manifest"
@@ -863,7 +864,8 @@ for chips in 1 all; do
     HOME="$base/standalone-rngd" MANYCORE_STORAGE_ROOT="$standalone_root" MOCK_RNGD_ARCH=RNGD bash /work/inspection-lib/rngd-burn.sh \
         --chips "$chips" --seconds 3 --output "$base/standalone-result"
 done
-test "$(find "$base/standalone-rngd" -type d -name 'build.*' | wc -l)" -eq 1
+test -z "$(find "$base/standalone-rngd" -type d -name 'build.*' -print -quit)"
+grep -Fxq shared "$standalone_root"/build/rngd-burn/*/prepared-build
 for summary in "$base/standalone-result"/rngd-burn_*/summary.log; do
     grep -Eq '^npu0 +\| +30\.25 +\| +61\.5$' "$summary"
     grep -q '종료 코드 0' "$summary"
