@@ -53,7 +53,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - `software/19_bios.log`에는 메인보드 모델과 SMBIOS에서 읽은 BIOS 버전·날짜를 표시합니다. ACS와 Resizable BAR 설정은 BIOS 화면에서 확인합니다.
 - `software/33_system_versions.log`에서 OS 배포판, 실행 중인 커널, Python, Docker 및 설치된 가속기 도구의 버전을 한 화면에서 확인할 수 있습니다. 전체 패키지 목록은 `software/attachments/installed-packages.tsv`에 저장합니다.
 - `software/34_additional_packages.log`와 `software/attachments/additional-packages.tsv`에는 OS 기준 목록과 검수 설치 전후 차이에서 확인한 패키지를 제외한 결과가 들어갑니다.
-- OS 설치 기록이 없으면 수동 설치 후보만 표시합니다. OS 기본 이미지에서 `bash migrate-packages.sh export > os-baseline.tsv`로 내보낸 목록을 `MANYCORE_OS_BASELINE`에 지정하면 같은 배포판·버전에서 비교 기준으로 사용합니다. 실행 예시는 `sudo env MANYCORE_OS_BASELINE=/path/to/os-baseline.tsv bash run-inspection.sh`입니다.
+- Ubuntu 계열 기본 패키지, Vim·sudo 등 기본 도구, stress·IPMItool 등 검수용 패키지는 기준 목록이나 검수 설치 이력과 관계없이 추가 목록에서 제외합니다. OS 설치 기록이 없으면 나머지 수동 설치 후보만 표시합니다. OS 기본 이미지에서 `bash migrate-packages.sh export > os-baseline.tsv`로 내보낸 목록을 `MANYCORE_OS_BASELINE`에 지정하면 같은 배포판·버전에서 비교 기준으로 사용합니다. 실행 예시는 `sudo env MANYCORE_OS_BASELINE=/path/to/os-baseline.tsv bash run-inspection.sh`입니다.
 - Log-Grabber는 `SKIP_TOOLS=1 bash deepgadget-log-grabber.sh log-grabber`로 실행합니다. `32_log_bundle.log`에 아카이브 실패 사유가 표시되고, 상세 실행 기록은 `raw/32_log_bundle.log`에 저장됩니다.
 - `inspection-data.json`에는 하드웨어 검수의 부품 목록, 로그 구획, GPU 상세 및 버닝 센서 기록을 함께 저장합니다. 장비 정보나 시험 결과를 수집하지 못한 필드는 빈 값으로 남깁니다.
 - 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. `--burn --time N`을 지정하면 같은 검수 건에서 버닝도 수집합니다.

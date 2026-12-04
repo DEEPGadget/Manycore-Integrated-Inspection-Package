@@ -100,14 +100,32 @@ collect_additional_packages() {
         done
     fi
     if [[ -z $baseline_source ]]; then : > "$baseline"; fi
+    if [[ $inventory_header == $'# package-inventory-v1\tapt\t'* ]] && command -v dpkg-query >/dev/null; then
+        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Priority}\n' |
+            awk -F '\t' '$1=="installed" && $4 ~ /^(required|important|standard)$/ {print $2 "\t" $3}' >> "$baseline" || :
+    fi
     if directory=$(package_origin_dir) && [[ -r $directory/inspection-installed.tsv ]]; then
         ledger="$directory/inspection-installed.tsv"
         tracking='기록된 검수 설치분 제외'
     fi
     if ! awk -F '\t' -v baseline="${baseline_source:-missing}" '
+        function standard_package(name) {
+            # Distribution, boot, locale, and desktop input-method packages.
+            if (name ~ /^(ubuntu($|-)|linux-(base|generic|virtual|firmware|image|headers|modules|tools)(-|$)|kernel(-|$)|grub($|-)|shim($|-)|language-pack-|language-support-|locales($|-)|gpg-pubkey$)/) return 1
+            if (name ~ /^(ibus($|-)|m17n-db$|lib(chewing|m17n|marisa|opencc|otf|pinyin)[0-9.-]*(-data)?$|w(british|american)$)/) return 1
+            if (name ~ /^(rocky-(release|repos|gpg-keys)|redhat-release(-eula)?|basesystem|filesystem)$/) return 1
+            # Base shell, account, networking, package management, and editor tools.
+            if (name ~ /^(adduser|apt|apt-utils|base-files|base-passwd|bash|bsdutils|coreutils|dash|diffutils|dpkg|efibootmgr|findutils|grep|gzip|hostname|init|login|mawk|passwd|procps(-ng)?|sed|sudo(-ldap)?|tar|util-linux|xz-utils)$/) return 1
+            if (name ~ /^(vim($|-)|ncurses($|-)|openssh($|-)|systemd($|-)|ca-certificates($|-)|gnupg($|[0-9]|-)|iproute2?$)/) return 1
+            # Tools and runtimes provisioned by the inspection setup.
+            if (name ~ /^(bind(-9)?-utils|bind9-dnsutils|build-essential|curl|dkms|dmidecode|ethtool|fio|git|htop|ifupdown-extra|infiniband-diags|ipmitool|jq|lm[-_]sensors|lshw|make|net-tools|nvme-cli|pciutils|sg3-utils|smartmontools|stress(-ng)?|sysstat|tmux|unzip|usbutils)$/) return 1
+            if (name ~ /^(gcc(-[0-9]+|-c\+\+|-aarch64-linux-gnu)?|g\+\+(-[0-9]+)?|libclang-dev|python3(\.[0-9]+)?(-(minimal|venv|pip|distutils))?|python3-netifaces)$/) return 1
+            if (name ~ /^(docker($|-)|containerd(\.io)?$|pigz$|cuda($|-)|libnccl|libnvidia-|nvidia-(container|driver|open|dkms|kernel|compute-utils|utils|modprobe|persistenced|prime|settings)(-|$)|kmod-nvidia-|storcli(64)?$|tenstorrent-|tt-smi$|furiosa-)/) return 1
+            return 0
+        }
         FILENAME==ARGV[1] || FILENAME==ARGV[2] {excluded[$1 SUBSEP $2]=1; next}
         FNR<=2 {print; next}
-        $1 ~ /^(linux-(image|headers|modules|tools)-|kernel(-|$)|gpg-pubkey$)/ {next}
+        standard_package($1) {next}
         !(($1 SUBSEP $3) in excluded) && (baseline!="missing" || $4=="manual") {print}
     ' "$baseline" "$ledger" "$inventory" > "$run_dir/$path"; then
         write_result "$id" error '추가 패키지 목록 생성 실패'
@@ -121,9 +139,11 @@ collect_additional_packages() {
             baseline_source='OS 기준 목록과 패키지 설치 사유를 확인할 수 없음'
         fi
     fi
-    body=$(printf '분류 기준 %s\n검수 설치 이력 %s\n표시 항목 %s개\n\n' "$baseline_source" "$tracking" "$count")
+    body=$(printf '분류 기준 %s\n공통 제외 OS 기본 도구 및 검수용 패키지\n검수 설치 이력 %s\n표시 항목 %s개\n\n' "$baseline_source" "$tracking" "$count")
     if (( count )); then
         body+=$'\n\n'"$(awk -F '\t' 'BEGIN {print "패키지 | 버전 | 아키텍처"} NR>2 {print $1 " | " $2 " | " $3}' "$run_dir/$path")"
+    else
+        body+=$'\n\n''표시할 추가 패키지가 없습니다.'
     fi
     write_result "$id" collected "$body" "$path" '' \
         "$(jq -cn --arg path "$path" --argjson size "$(stat -c %s -- "$run_dir/$path")" \
