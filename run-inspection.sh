@@ -16,7 +16,7 @@ usage() {
   bash run-inspection.sh initial [옵션]
   bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
-  bash run-inspection.sh status [--sn SN] [--output DIR] [--follow]
+  bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
   sudo bash run-inspection.sh resume /경로/manifest.json
 
 모드
@@ -33,6 +33,8 @@ usage() {
   --os-context MODE      shipping | test-ssd | test | unknown
   --output DIR           결과 폴더 (기본 체크아웃의 result/)
   --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
+  --inspection-type TYPE  hardware | software (기본 software)
+  --release-type TYPE     new | add | rma | other (기본 new)
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
 설치 [start / step prepare]
@@ -43,8 +45,7 @@ usage() {
   --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
 시험 [start / collect --run-tests / step tests]
-  --inspection-type TYPE  new | add | rma | other (기본 new)
-                          GPU 버닝은 CPU·RAM 동시 부하 포함
+  하드웨어 검수는 기본 장비 수집만 실행. 부하가 필요하면 --burning으로 지정.
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
@@ -58,7 +59,7 @@ usage() {
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
 
   collect --run-tests에서 NVIDIA NCCL 시험에 --nccl FILE 필요.
-  같은 S/N의 결과는 start에서 재개할 검수가 없거나 collect를 실행하면 교체됩니다.
+  같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
   종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.
 EOF
 }
@@ -78,7 +79,7 @@ if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
-burning= inspection_type=new
+burning= inspection_type=software release_type=new
 step_name=
 
 read_serial() {
@@ -135,11 +136,14 @@ parse_options() {
             --sn) field=serial ;;
             --gpus) field=burn_gpus ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
-            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--gpu-temp-limit|--idle-seconds)
+            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--idle-seconds)
                 field=${key#--}; field=${field//-/_} ;;
             *) die "알 수 없는 옵션: $key" ;;
         esac
         (( $# >= 2 )) || die "$key 값이 필요합니다."
+        if [[ $mode == resume && $field == inspection_type ]]; then
+            case "$2" in new|add|rma|other) field=release_type ;; esac
+        fi
         printf -v "$field" '%s' "$2"
         shift 2
     done
@@ -183,12 +187,18 @@ run_workflow() {
             write_result "$item" not_collected "$reason"
         done
     fi
-    collect_final_logs_step
+    if [[ $inspection_type == software ]]; then
+        collect_final_logs_step
+    else
+        for item in 29_raid_events 30_dmesg 31_sel 32_log_bundle; do
+            write_result "$item" not_collected "소프트웨어 검수에서 수집"
+        done
+    fi
     update_manifest --arg at "$(timestamp)" '.finished_at = $at'
     if (( ready )); then
         stage exporting
         if ! publish_inspection_outputs; then
-            printf 'HW·SW 검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
+            printf '검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
             stage export_failed
             return 2
         fi
@@ -200,8 +210,12 @@ run_workflow() {
 }
 
 check_root_path() {
-    local path=$1 permissions
-    [[ -e $path && ! -L $path && $(stat -c %u -- "$path") == 0 ]] || return 1
+    check_result_path "$1" 0
+}
+
+check_result_path() {
+    local path=$1 owner=${2:-$EUID} permissions
+    [[ -e $path && ! -L $path && $(stat -c %u -- "$path") == "$owner" ]] || return 1
     permissions=$(stat -c %a -- "$path")
     (( (8#$permissions & 8#22) == 0 ))
 }
@@ -228,7 +242,12 @@ resume() {
     manifest=$(realpath -e -- "$requested") || die '검수 결과 목록을 찾을 수 없습니다.'
     run_dir=${manifest%/*}
     case_dir=$run_dir
-    if [[ ${run_dir##*/} == software ]]; then case_dir=${run_dir%/*}; fi
+    if [[ ${run_dir%/*} == */raw ]]; then
+        check_root_path "${run_dir%/*}" || die "관리자 소유의 검수 이력 경로를 지정하세요."
+        case_dir=${run_dir%/raw/*}
+    elif [[ ${run_dir##*/} == software ]]; then
+        case_dir=${run_dir%/*}
+    fi
     lock_results "${case_dir%/*}" || exit 2
     checkpoint="$run_dir/.resume.json"
     check_root_path "$case_dir" && check_root_path "$run_dir" &&
@@ -262,7 +281,11 @@ require_setup_workdir() {
 
 resolve_burn_profile() {
     if [[ -z $burning ]]; then
-        if [[ $inspection_type == new ]]; then burning=full; else burning=no-disk; fi
+        case "$inspection_type:$release_type" in
+            hardware:*) burning=off ;;
+            software:new) burning=full ;;
+            *) burning=no-disk ;;
+        esac
     fi
     burn_gpu=0 burn_cpu=0
     case "$burning" in
@@ -278,12 +301,18 @@ validate_inspection_options() {
     local number
     burning=${burning,,}
     inspection_type=${inspection_type,,}
+    release_type=${release_type,,}
     if (( skip_install )) && [[ -n $driver ]]; then
         die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
     fi
-    case "$inspection_type" in new|add|rma|other) ;; *) die '--inspection-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    case "$inspection_type" in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다. 출고 구분은 --release-type을 사용하세요.' ;; esac
+    case "$release_type" in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    if [[ $inspection_type == hardware ]]; then
+        [[ -z $driver && -z $cuda && $step_name != prepare ]] || die '설치 옵션과 prepare는 소프트웨어 검수에서 사용하세요.'
+    fi
     resolve_burn_profile
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
+    [[ $serial != *$'\n'* && $serial != *$'\r'* ]] || die '--sn은 한 줄로 지정하세요.'
     case "$os_context" in
         shipping|test-ssd|test|unknown) ;;
         *) die '--os-context에 shipping, test-ssd, test 중 하나를 지정하세요.' ;;
@@ -344,7 +373,7 @@ if [[ $mode == start || $mode == step ]]; then
 fi
 validate_inspection_options
 if [[ $mode == start ]]; then
-    run_tests=1
+    if [[ $inspection_type == software || $burning != off ]]; then run_tests=1; fi
 fi
 normalize_inspection_paths
 require_jq
@@ -353,20 +382,20 @@ if [[ $mode == step ]]; then
     exit
 fi
 if [[ $mode == start ]]; then
-    saved_manifest="$(software_result_directory "$(result_directory)")/manifest.json"
+    saved_manifest=$(latest_inspection_manifest "$(result_directory)" "$inspection_type") || saved_manifest=
     if [[ -f $saved_manifest ]] &&
         jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null; then
         printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
         resume "$saved_manifest"
         exit
     fi
-    if (( ! skip_install )); then require_setup_workdir; fi
+    if [[ $inspection_type == software ]] && (( ! skip_install )); then require_setup_workdir; fi
 fi
 init_results
 trap 'publish_manycore_result || :' EXIT
 trap stop_run INT TERM
 announce
-if [[ $mode == start ]] && (( ! skip_install )); then
+if [[ $mode == start && $inspection_type == software ]] && (( ! skip_install )); then
     install_workflow
     if (( setup_needs_reboot )); then exit 3; fi
 fi

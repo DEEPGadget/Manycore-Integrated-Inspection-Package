@@ -388,7 +388,7 @@ run_burnin() {
     if [[ -n $cpu_pid ]]; then printf '[동시 부하 종료] CPU %s\n' "$cpu_rc" >&2; fi
     if [[ -n $cpu_pid ]]; then extra+=$'\n'"CPU 부하 종료 코드: $cpu_rc"; fi
     write_result 25_burnin "$status" "$(printf '검수 유형: %s | 동시 부하: %s\nGPU 버닝 대상: %s\n요청 시간: %s초\n버닝 종료 코드 %s | Memory %s | Disk %s\n%s\n\n%s%s' \
-        "$inspection_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
+        "$release_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
         "$ram_plan" "$thermal" "$extra")" raw/25_burnin.log
 }
 

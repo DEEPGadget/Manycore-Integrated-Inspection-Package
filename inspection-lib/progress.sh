@@ -1,23 +1,39 @@
 # Read progress from the known run directory without starting a new inspection.
 inspection_status() {
-    local follow=0 sn= status_output="$manycore_result_dir" file path stage_name label detail snapshot previous=
+    local follow=0 sn= status_output="$manycore_result_dir" file path stage_name label detail snapshot previous= directory type= selected candidate
     while (( $# )); do
         case "$1" in
             --follow) follow=1; shift ;;
-            --sn|--output)
+            --sn|--output|--inspection-type)
                 (( $# >= 2 )) || die "$1 값이 필요합니다."
-                if [[ $1 == --sn ]]; then sn=$2; else status_output=$2; fi
+                case "$1" in
+                    --sn) sn=$2 ;;
+                    --output) status_output=$2 ;;
+                    --inspection-type)
+                        type=${2,,}
+                        [[ $type == hardware || $type == software ]] || die '--inspection-type은 hardware 또는 software입니다.' ;;
+                esac
                 shift 2 ;;
             *) die "알 수 없는 상태 조회 옵션: $1" ;;
         esac
     done
+    local -a directories types=(hardware software)
+    if [[ -n $type ]]; then types=("$type"); fi
     if [[ -n $sn ]]; then
         sn=${sn//[^a-zA-Z0-9._-]/_}
-        file="$(software_result_directory "$status_output/inspection_${sn:0:80}")/manifest.json"
+        directories=("$status_output/inspection_${sn:0:80}")
     else
-        file=$(find "$status_output" -maxdepth 3 -type f -name manifest.json -printf '%T@ %p\n' 2>/dev/null |
-            sort -n | tail -n 1 | cut -d' ' -f2-) || :
+        shopt -s nullglob
+        directories=("$status_output"/inspection_*)
+        shopt -u nullglob
     fi
+    file=
+    for directory in "${directories[@]}"; do
+        for selected in "${types[@]}"; do
+            candidate=$(latest_inspection_manifest "$directory" "$selected") || continue
+            if [[ -z $file || $candidate -nt $file ]]; then file=$candidate; fi
+        done
+    done
     [[ -n $file && -r $file ]] || die "조회할 수 있는 검수 결과가 없습니다. $status_output"
     path=${file%/*}
     while :; do
@@ -43,7 +59,7 @@ inspection_status() {
                     detail=$(awk '/^[[:space:]]*[0-9]+s left/{line=$0} END{if(line!="") print line}' "$path/burnin-rngd/burn.log")
                 fi ;;
             final_logs) label='검수 로그 및 첨부 파일 수집' ;;
-            exporting) label='HW·SW 검수 자료 생성' ;;
+            exporting) label='검수 자료 생성' ;;
             export_failed) label='HW·SW 검수 자료 생성 실패' ;;
             ready_for_review) label='결과 확인 가능' ;;
             step_complete)
@@ -62,7 +78,7 @@ inspection_status() {
         esac
         snapshot=$(jq -r --arg phase "$label" '
             [.items[].status] as $states |
-            "장비 S/N \(.serial) | \($phase) | 처리 \([$states[] | select(.!="pending" and .!="reboot_required")] | length)/\($states | length) | 오류 \([$states[] | select(.=="error")] | length)"
+            "장비 S/N \(.serial) | \(if .inspection_type=="hardware" then "HW" else "SW" end) | \($phase) | 처리 \([$states[] | select(.!="pending" and .!="reboot_required")] | length)/\($states | length) | 오류 \([$states[] | select(.=="error")] | length)"
         ' "$file")
         if [[ -n $detail ]]; then snapshot+=$'\n'"$detail"; fi
         if [[ $snapshot != "$previous" ]]; then

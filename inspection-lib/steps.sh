@@ -51,9 +51,15 @@ run_independent_step() {
     fi
     lock_results "$output" || return
     case_dir=$(result_directory)
-    run_dir=$(software_result_directory "$case_dir")
-    manifest="$run_dir/manifest.json"
-    if [[ -e $case_dir || -L $case_dir ]]; then
+    manifest=$(latest_inspection_manifest "$case_dir" "$inspection_type") || manifest=
+    if [[ -n $manifest && $step == prepare && $(jq -r '.stage' "$manifest") == ready_for_review ]]; then
+        manifest=
+    fi
+    if [[ -n $manifest ]]; then
+        run_dir=${manifest%/*}
+        if [[ ${run_dir%/*} == "$case_dir/raw" ]]; then
+            check_root_path "$case_dir/raw" || die '관리자 소유의 검수 이력 경로를 지정하세요.'
+        fi
         check_root_path "$case_dir" && check_root_path "$run_dir" && check_root_path "$manifest" ||
             die '관리자가 생성한 기존 검수 결과 폴더만 이어서 작업할 수 있습니다.'
         jq -e --arg serial "$serial" '.schema_version==1 and .serial==$serial' "$manifest" >/dev/null ||
@@ -154,7 +160,11 @@ run_independent_step() {
         stage step_complete
     fi
     if [[ $step != prepare && -r $run_dir/06_memory.log ]]; then
-        export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
+        if [[ $(jq -r '.stage' "$manifest") == ready_for_review && $previous_state != ready_for_review ]]; then
+            publish_inspection_outputs || { stage export_failed; return 2; }
+        else
+            export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
+        fi
     fi
     return "$rc"
 }

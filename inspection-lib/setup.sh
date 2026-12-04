@@ -16,7 +16,7 @@ save_options() {
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
-        --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" \
+        --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" --release-type "$release_type" \
         "${flags[@]}" > "$run_dir/.resume.json"
     chmod 600 -- "$run_dir/.resume.json"
 }

@@ -32,27 +32,6 @@ lock_results() {
     }
 }
 
-replace_previous_result() {
-    local old=$1 previous retired
-    [[ ! -e $old && ! -L $old ]] && return 0
-    previous="$(software_result_directory "$old")/manifest.json"
-    if [[ -L $old || ! -d $old || -L ${previous%/*} || ! -f $previous || -L $previous ]] ||
-        mountpoint -q -- "$old" ||
-        ! jq -e --arg sn "$serial" '.schema_version == 1 and .serial == $sn' "$previous" >/dev/null; then
-        printf '같은 S/N의 기존 검수 폴더인지 확인할 수 없습니다. %s\n' "$old" >&2
-        return 1
-    fi
-    if [[ -e /etc/systemd/system/manycore-${old##*/}.service ]]; then
-        printf '기존 검수의 자동 재개가 예약되어 있습니다. %s\n' "$old" >&2
-        return 1
-    fi
-    retired=$(mktemp -d -- "$output/.inspection-replace.XXXXXXXX") || return
-    mv -T -- "$old" "$retired/previous" || { rmdir -- "$retired"; return 1; }
-    rm -rf --one-file-system -- "$retired/previous" || return
-    rmdir -- "$retired" || return
-    printf '기존 검수 결과 폴더를 교체합니다. %s\n' "$old" >&2
-}
-
 # The caller owns the run directory and serializes its updates.
 update_manifest() {
     jq "$@" "$manifest" > "$run_dir/.manifest.tmp"
@@ -64,34 +43,66 @@ result_directory() {
     printf '%s/inspection_%s\n' "$output" "${folder_serial:0:80}"
 }
 
-software_result_directory() {
-    local directory=$1
-    if [[ ! -e $directory/software && ! -L $directory/software && -f $directory/manifest.json ]]; then
-        printf '%s\n' "$directory"
-    else
-        printf '%s/software\n' "$directory"
+# Select the most recent archived run of this type, including unfinished runs.
+latest_inspection_manifest() {
+    local directory=$1 type=$2 file index
+    local -a runs=()
+    shopt -s nullglob
+    runs=("$directory"/raw/[0-9]*T*/manifest.json)
+    shopt -u nullglob
+    for (( index=${#runs[@]}-1; index>=0; index-- )); do
+        file=${runs[index]}
+        if jq -e --arg type "$type" '.inspection_type==$type' "$file" >/dev/null 2>&1; then
+            printf '%s\n' "$file"
+            return 0
+        fi
+    done
+    if [[ $type == software ]]; then
+        for file in "$directory/software/manifest.json" "$directory/manifest.json"; do
+            if [[ -f $file ]]; then printf '%s\n' "$file"; return 0; fi
+        done
     fi
+    return 1
 }
 
 init_results() {
+    local stamp registered previous archive item
     if [[ ! -d $output ]]; then
         if [[ $output == "$manycore_result_dir" ]]; then
             ensure_manycore_output_dir "$output" || return
         else
-            mkdir -p -- "$output"
-            if [[ -n $result_group ]]; then chgrp -- "$result_group" "$output"; fi
+            mkdir -p -- "$output" || return
+            if [[ -n $result_group ]]; then chgrp -- "$result_group" "$output" || return; fi
         fi
     fi
     if [[ -z ${result_lock:-} ]]; then lock_results "$output" || return; fi
     case_dir=$(result_directory)
-    replace_previous_result "$case_dir" || return
-    run_dir="$case_dir/software"
-    mkdir -m 700 -- "$case_dir" "$run_dir" || return
-    if [[ -n $result_group ]]; then
-        chgrp -- "$result_group" "$case_dir" "$run_dir"
-        chmod 2750 -- "$case_dir" "$run_dir"
+    if [[ -e $case_dir || -L $case_dir ]]; then
+        check_result_path "$case_dir" || die "검수 폴더 소유권을 확인하세요. $case_dir"
+        registered="$case_dir/.serial"
+        if [[ -e $registered || -L $registered ]]; then
+            check_result_path "$registered" && [[ $(<"$registered") == "$serial" ]] ||
+                die "기존 검수 폴더의 S/N이 다릅니다. $case_dir"
+        else
+            previous=$(latest_inspection_manifest "$case_dir" software) ||
+                die "기존 검수 폴더의 S/N을 확인할 수 없습니다. $case_dir"
+            [[ ! -L $previous && ! -L ${previous%/*} ]] &&
+                jq -e --arg sn "$serial" '.schema_version==1 and .serial==$sn' "$previous" >/dev/null ||
+                die "기존 검수 폴더의 S/N을 확인할 수 없습니다. $case_dir"
+        fi
+    else
+        mkdir -m 700 -- "$case_dir" || return
+        if [[ -n $result_group ]]; then
+            chgrp -- "$result_group" "$case_dir" && chmod 2750 -- "$case_dir" || return
+        fi
     fi
-    mkdir -- "$run_dir/raw"
+    if [[ ! -e $case_dir/.serial ]]; then printf '%s\n' "$serial" > "$case_dir/.serial" || return; fi
+    archive="$case_dir/raw"
+    if [[ ! -e $archive && ! -L $archive ]]; then mkdir -- "$archive" || return; fi
+    check_result_path "$archive" || die "검수 이력 경로를 확인하세요. $archive"
+    stamp=$(date -u +%Y%m%dT%H%M%S%NZ)
+    run_dir="$archive/$stamp"
+    mkdir -- "$run_dir" "$run_dir/raw" || return
     manifest="$run_dir/manifest.json"
     host=$(hostname)
     run_started_at=$(timestamp)
@@ -102,9 +113,9 @@ init_results() {
         done
     } | jq -Rn --arg case "$case_id" --arg serial "$serial" --arg host "$host" \
         --arg os "$os_context" --arg at "$run_started_at" \
-        --arg type "$inspection_type" --arg burning "$burning" --arg gpus "$burn_gpus" '
+        --arg type "$inspection_type" --arg release "$release_type" --arg burning "$burning" --arg gpus "$burn_gpus" '
         {schema_version:1, case_id:$case, serial:$serial, hostname:$host, os_context:$os,
-         inspection_type:$type, burning:$burning, burn_gpus:$gpus,
+         inspection_type:$type, release_type:$release, burning:$burning, burn_gpus:$gpus,
          started_at:$at, stage:"prepare", items:(
            [inputs | split("\t") | {key:.[0], value:{title:.[1],status:"pending",log:null}}]
            | from_entries)}' > "$manifest"

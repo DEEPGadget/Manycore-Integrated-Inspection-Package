@@ -170,12 +170,15 @@ export_inspection_data() (
     local file result_stage=${1:-}
     work=$(mktemp -d -- "$run_dir/.inspection-data.XXXXXXXX") || return
     trap 'rm -rf -- "$work"' EXIT
+    inspection_component_rows | jq -Rn '
+        [inputs | split("\t") | select(length==5)
+         | if (.[3] | test("^(unknown|not specified|not available|none|n/a|\\[n/a\\]|0+)$"; "i"))
+           then .[3]="" else . end
+         | {category:.[0],location:.[1],item:.[2],serial:.[3],note:.[4]}]
+    ' > "$work/components" || return
     {
         printf 'category,location,item,serial,note\n'
-        inspection_component_rows | jq -Rr '
-            split("\t") | select(length==5)
-            | if (.[3] | test("^(unknown|not specified|not available|none|n/a|\\[n/a\\])$"; "i"))
-              then .[3]="" else . end | @csv'
+        jq -r '.[] | [.category,.location,.item,.serial,.note] | @csv' "$work/components"
     } > "$work/serials" || return
     inspection_sensor_csv > "$work/sensors" || return
     if [[ -s $work/sensors ]]; then
@@ -192,15 +195,15 @@ export_inspection_data() (
             : > "$work/$file"
         fi
     done
-    jq --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
+    jq --slurpfile components "$work/components" --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
         --rawfile sensor_csv "$work/sensors" --rawfile burn_log "$work/burn" \
         --rawfile gpu_detail_csv "$work/gpus.csv" --rawfile nvlink_topo "$work/gpu-topo.txt" \
         --rawfile nvlink_status "$work/nvlink.txt" --arg result_stage "$result_stage" '
         (if $result_stage!="" then .stage=$result_stage else . end) |
-        {serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
+        {components:$components[0], serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
          gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
          burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 else null end),
-         inspection:{serial,case_id,hostname,started_at,finished_at,stage,items}}
+         inspection:{serial,case_id,hostname,inspection_type,release_type,started_at,finished_at,stage,items}}
         ' "$manifest" > "$work/inspection-data.json" || return
     mv -fT -- "$work/inspection-data.json" "$run_dir/inspection-data.json"
 )
@@ -231,14 +234,86 @@ write_functest_files() (
     fi
 )
 
+# Update the review path only after an archive has been exported successfully.
+publish_inspection_view() (
+    local target=$1 destination="$case_dir/$inspection_type" work legacy=
+    work=$(mktemp -d -- "$case_dir/.view.XXXXXXXX") || return
+    trap 'rm -f -- "$work/view"; rmdir -- "$work"' EXIT
+    ln -s -- "$target" "$work/view" || return
+    if [[ -d $destination && ! -L $destination ]]; then
+        check_result_path "$destination" && ! mountpoint -q -- "$destination" || return 1
+        legacy=$(mktemp -d -- "$case_dir/raw/legacy-$inspection_type.XXXXXXXX") || return
+        if ! chmod --reference="$case_dir/raw" -- "$legacy" ||
+            ! mv -T -- "$destination" "$legacy/$inspection_type"; then
+            rmdir -- "$legacy"
+            return 1
+        fi
+    elif [[ -e $destination && ! -L $destination ]]; then
+        return 1
+    fi
+    if ! mv -fT -- "$work/view" "$destination"; then
+        if [[ -n $legacy ]]; then mv -T -- "$legacy/$inspection_type" "$destination"; fi
+        return 1
+    fi
+)
+
+write_cross_check() (
+    local type hardware software data stamp
+    [[ $serial != unknown ]] || return 0
+    for type in hardware software; do
+        data=
+        if [[ $type == "$inspection_type" ]]; then
+            data="$run_dir/inspection-data.json"
+        elif [[ -L $case_dir/$type ]]; then
+            stamp=$(readlink -- "$case_dir/$type") || return
+            stamp=${stamp#raw/}
+            stamp=${stamp%%/*}
+            if [[ $stamp =~ ^[0-9]{8}T[0-9]{15}Z$ ]]; then
+                data="$case_dir/raw/$stamp/inspection-data.json"
+            fi
+        fi
+        if [[ ! -r $data ]]; then return 0; fi
+        printf -v "$type" '%s' "$data"
+    done
+    jq -n --slurpfile hw "$hardware" --slurpfile sw "$software" '
+        def inventory:
+          .components | map(select(.serial!="") | {category, serial:(.serial | ascii_upcase)})
+          | group_by([.category,.serial]) | map(.[0]+{count:length});
+        $hw[0] as $h | $sw[0] as $s
+        | ($h | inventory) as $a | ($s | inventory) as $b
+        | {serial:$h.inspection.serial,
+           hardware:{started_at:$h.inspection.started_at,case_id:$h.inspection.case_id},
+           software:{started_at:$s.inspection.started_at,case_id:$s.inspection.case_id},
+           hardware_only_or_count_changed:($a-$b),
+           software_only_or_count_changed:($b-$a),
+           without_serial:{hardware:[$h.components[] | select(.serial=="")],
+                           software:[$s.components[] | select(.serial=="")]} }
+    ' > "$run_dir/.cross-check.tmp" || return
+    mv -fT -- "$run_dir/.cross-check.tmp" "$run_dir/cross-check.json"
+)
+
 publish_inspection_outputs() {
-    local hw_dir="$case_dir/hardware" sw_directory=software
-    if [[ $run_dir == "$case_dir" ]]; then sw_directory=.; fi
+    local target="raw/${run_dir##*/}"
+    if [[ ${run_dir%/*} != "$case_dir/raw" ]]; then
+        # A saved run from before timestamped archives stays in its original location.
+        update_manifest --arg release "$release_type" '.inspection_type="software" | .release_type=$release' || return
+        export_inspection_data ready_for_review || return
+        printf 'SW 검수 자료 %s\n' "$run_dir" >&2
+        return 0
+    fi
     export_inspection_data ready_for_review || return
-    write_functest_files "$run_dir/inspection-data.json" "$hw_dir" || return
-    update_manifest --arg sw "$sw_directory" '
-        .outputs = {hw: {base:"case", directory:"hardware"},
-                    sw: {base:"case", directory:$sw},
-                    data:"inspection-data.json"}' || return
-    printf 'HW 검수 자료 %s\nSW 검수 자료 %s\n' "$hw_dir" "$run_dir" >&2
+    if [[ $inspection_type == hardware ]]; then
+        write_functest_files "$run_dir/inspection-data.json" "$run_dir/hardware" || return
+        ln -s -- ../manifest.json "$run_dir/hardware/manifest.json" || return
+        target+=/hardware
+    fi
+    update_manifest --arg type "$inspection_type" --arg archive "raw/${run_dir##*/}" '
+        .outputs = {type:$type, directory:$type, archive:$archive, data:"inspection-data.json"}' || return
+    write_cross_check || return
+    publish_inspection_view "$target" || return
+    if [[ -f $run_dir/cross-check.json ]]; then
+        ln -s -- "raw/${run_dir##*/}/cross-check.json" "$run_dir/.cross-check.link" || return
+        mv -fT -- "$run_dir/.cross-check.link" "$case_dir/cross-check.json" || return
+    fi
+    printf '검수 자료 %s\n실행 이력 %s\n' "$case_dir/$inspection_type" "$run_dir" >&2
 }

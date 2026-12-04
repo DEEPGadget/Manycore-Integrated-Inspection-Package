@@ -24,7 +24,6 @@ while (( $# )); do
 done
 if (( EUID != 0 )); then exec sudo -- bash "$script_dir/functest.sh" "${args[@]}"; fi
 
-source "$script_dir/inspection-lib/inspection-data.sh"
 stamp=$(date '+%Y%m%d_%H%M%S_%N')
 sessions="$manycore_result_dir/functest"
 ensure_manycore_output_dir "$manycore_result_dir"
@@ -32,30 +31,20 @@ ensure_manycore_output_dir "$sessions"
 case_output="$sessions/$stamp"
 as_manycore_operator mkdir -- "$case_output"
 
-printf '[1/4] 하드웨어 원본 수집\n'
-bash "$script_dir/run-inspection.sh" step baseline --output "$case_output"
-mapfile -t manifests < <(find "$case_output" -mindepth 2 -maxdepth 3 -type f -name manifest.json)
-if (( ${#manifests[@]} != 1 )); then
-    printf '이번 검수의 manifest.json을 확인할 수 없습니다. %s\n' "$case_output" >&2
+options=(--inspection-type hardware --output "$case_output")
+if (( burn )); then
+    options+=(--burning no-disk --burn-seconds "$seconds")
+fi
+MANYCORE_INITIAL_BURN=1 bash "$script_dir/run-inspection.sh" "${options[@]}"
+shopt -s nullglob
+hardware_dirs=("$case_output"/inspection_*/hardware)
+if (( ${#hardware_dirs[@]} != 1 )); then
+    printf '이번 검수의 하드웨어 자료를 확인할 수 없습니다. %s\n' "$case_output" >&2
     exit 2
 fi
-manifest=${manifests[0]}
-run_dir=${manifest%/*}
-case_dir=${run_dir%/*}
-serial=$(jq -er '.serial' "$manifest")
-
-printf '[2/4] GPU·CPU·RAM 버닝\n'
-rc=0
-if (( burn )); then
-    MANYCORE_INITIAL_BURN=1 bash "$script_dir/run-inspection.sh" step tests \
-        --output "$case_output" --sn "$serial" --burning no-disk --burn-seconds "$seconds" || rc=$?
-else
-    printf '버닝 생략\n'
-fi
-
-printf '[3/4] 하드웨어 검수 앱용 파일 정리\n'
-hardware_dir="$case_dir/hardware"
-write_functest_files "$run_dir/inspection-data.json" "$hardware_dir"
+hardware_dir=${hardware_dirs[0]}
 as_manycore_operator ln -sT -- "$(realpath --relative-to="$script_dir" "$hardware_dir")" "$script_dir/functest_$stamp"
-printf '[4/4] 결과 저장 완료\nHW %s\nSW %s\n' "$hardware_dir" "$run_dir"
-exit "$rc"
+printf 'HW %s\n' "$hardware_dir"
+if (( burn )) && ! jq -e '.items["25_burnin"].status=="collected"' "$hardware_dir/manifest.json" >/dev/null; then
+    exit 2
+fi
