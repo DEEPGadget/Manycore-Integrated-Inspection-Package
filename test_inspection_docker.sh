@@ -510,9 +510,9 @@ bash /work/run-inspection.sh --sn DEMO-SN-001 --output "$base/cuda-only" --scrat
     --setup "$base/bin/setup-inspection.sh" --setup-workdir "$base/setup-ok" \
     --cuda 13.0 --gpus 1,3 --no-reboot || wait_status=$?
 test "$wait_status" -eq 3
-jq -e '.serial=="DEMO-SN-001"' "$base/cuda-only/inspection_DEMO-SN-001/raw/*/manifest.json"
+jq -e '.serial=="DEMO-SN-001"' "$base/cuda-only/inspection_DEMO-SN-001/raw"/*/manifest.json
 jq -e '. as $args | index("--gpus") as $i | $args[$i+1]=="1,3"' \
-    "$base/cuda-only/inspection_DEMO-SN-001/raw/*/.resume.json"
+    "$base/cuda-only/inspection_DEMO-SN-001/raw"/*/.resume.json
 
 bash /work/run-inspection.sh collect --case-id first --sn DG-01 --os-context test --output "$base/repeat"
 touch "$base/repeat/inspection_DG-01/old-result"
@@ -569,7 +569,7 @@ test ! -s "$MOCK_LOAD_TRACE"
 test ! -d "$base/profiles/inspection_off/software/burnin"
 jq -e '.burning=="off" and .items["25_burnin"].status=="not_collected"
     and .items["27_disk_test"].status=="not_collected" and .items["28_nccl"].status=="collected"' \
-    "$base/profiles/inspection_off/raw/*/manifest.json"
+    "$base/profiles/inspection_off/raw"/*/manifest.json
 unset MOCK_LOAD_TRACE
 
 export MOCK_BURN_MASK_TRACE="$base/gpu-mask" MOCK_RAM_TRACE="$base/ram-args"
@@ -605,7 +605,7 @@ MOCK_GPU_COUNT=1 bash /work/run-inspection.sh collect --case-id single --sn sing
     --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
 test "$(grep -c -- '--vm-bytes 64M --vm-keep --timeout 3s' "$MOCK_RAM_TRACE")" -eq 1
 jq -e '.items["25_burnin"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
-    "$base/gpu-targets/inspection_single/raw/*/manifest.json"
+    "$base/gpu-targets/inspection_single/raw"/*/manifest.json
 unset MOCK_BURN_MASK_TRACE MOCK_RAM_TRACE
 
 mkdir "$base/version-bin"
@@ -770,7 +770,7 @@ bash /work/run-inspection.sh collect --case-id npu --sn npu --os-context test --
     --release-type ADD --run-tests --memory-mib 64 --burn-seconds 1
 jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].status=="collected"
     and .items["26_memory_test"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
-    "$base/npu/inspection_npu/raw/*/manifest.json"
+    "$base/npu/inspection_npu/raw"/*/manifest.json
 grep -q 'Tenstorrent board' "$base/npu/inspection_npu/software/08_gpu.log"
 grep -q 'Furiosa board' "$base/npu/inspection_npu/software/08_gpu.log"
 grep -q 'MOCK-RNGD-SN' "$base/npu/inspection_npu/software/08_gpu.log"
