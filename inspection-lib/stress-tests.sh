@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-fio_view() {
-    jq -er '.jobs[0] | select(.error==0) |
-        "read | \(.read.bw_bytes / 1048576) MiB/s",
-        "write | \(.write.bw_bytes / 1048576) MiB/s"'
-}
 nccl_view() {
     awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+/ {print; n++}
          /Avg bus bandwidth|Out of bounds|out-of-place|algbw/ {print}
@@ -179,7 +174,7 @@ run_burnin() {
     local work="$run_dir/burnin" burn_pid cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
     local burn_output_fd burn_output_pid
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
-    local profile='CPU + RAM + GPU' disk_result='검수 유형에 따라 생략' mem_result=0 ram_plan
+    local profile='CPU + RAM + GPU' disk_result='--nvme-burn 미지정' mem_result=0 ram_plan
     local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads thermal_watchers=() burn_args=(--skip-version-check)
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
@@ -228,6 +223,12 @@ run_burnin() {
         if [[ -n $gadget_dir ]]; then burn_command+=("BURN_DIR=$gadget_dir"); fi
         burn_command+=("$burnin" "$burn_seconds" 5 "${burn_args[@]}")
     fi
+    if (( ${nvme_burn:-0} )) && ! write_nvme_burn_jobs "$work/nvme.fio"; then
+        clean_scratch
+        write_result 25_burnin error 'NVMe 시험 파일을 준비할 수 없어 버닝을 시작하지 않았습니다.'
+        write_result 27_disk_test error 'NVMe 시험 파일 준비 실패'
+        return 0
+    fi
 
     printf 'NVIDIA 버닝 시작 · 대상 %s · %s초 · 실시간 로그 %s\n' "$burn_gpus" "$burn_seconds" "$work/burn.log" >&2
     # Keep timeout as the tracked workload PID and drain the log before reading it.
@@ -255,9 +256,9 @@ run_burnin() {
         active+=("$mem_pid")
         workloads+=("$mem_pid")
     fi
-    if (( ! ${gpu_only:-0} )) && [[ $inspection_type == new ]]; then
-        profile+=' + 디스크'
-        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${fio[@]}" "--runtime=$burn_seconds" \
+    if (( ${nvme_burn:-0} )); then
+        profile+=" + NVMe ${#nvme_mounts[@]}개"
+        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" fio --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
         active+=("$disk_pid")
@@ -314,12 +315,15 @@ run_burnin() {
         raw_files+=("$work/disk.json" "$work/disk.stderr")
         if (( thermal_abort )); then
             extra+=$'\n디스크 동시 부하 종료 · 온도 한계 도달'
-        elif data=$(fio_view < "$work/disk.json" 2>/dev/null); then
+            write_result 27_disk_test error 'NVMe 동시 부하 종료 · 온도 한계 도달' burnin/disk.json
+        elif (( disk_rc == 0 )) && data=$(nvme_burn_view < "$work/disk.json" 2>/dev/null); then
             printf '[동시 디스크 부하]\n%s\n' "$data" >&2
             extra+=$'\n'"$data"
+            write_result 27_disk_test collected "$data" burnin/disk.json
         else
             status=error
             extra+=$'\n디스크 측정값 확인 필요 · fio 원본 확인'
+            write_result 27_disk_test error "NVMe 측정값 확인 필요 · fio 종료 코드 $disk_rc" burnin/disk.json
         fi
     fi
     if [[ -n $burnin ]]; then
@@ -371,17 +375,21 @@ record_idle_cooldown() {
 
 run_stress_tests() {
     local thermal_abort=0 burn_ran=0 item
-    local -a mem fio=()
+    local -a mem=()
+    if (( ! ${nvme_burn:-0} )); then
+        write_result 27_disk_test not_collected 'NVMe 동시 부하 생략 · --nvme-burn 미지정'
+    fi
     if (( ${gpu_only:-0} )); then
         run_burnin
         record_idle_cooldown
         return
     fi
     mem=(stress --vm 1 --vm-bytes "${memory_allocation_mib}M" --vm-keep)
-    if [[ $inspection_type == new ]]; then
-        scratch_run=$(mktemp -d -- "$scratch/sw-inspect-fio.XXXXXXXX")
-        fio=(fio --name=inspection "--filename=$scratch_run/benchmark" --size=1G --direct=1
-             --rw=randrw --bs=128k --iodepth=1 --time_based --output-format=json)
+    if (( ${burn_only:-0} )); then
+        run_burnin
+        clean_scratch
+        record_idle_cooldown
+        return
     fi
     if ! has_accelerator nvidia; then
         if has_accelerator furiosa-rngd && [[ $burning == on ]] && rngd_burn_ready; then
@@ -391,27 +399,20 @@ run_stress_tests() {
         fi
     elif [[ $burning == on ]]; then
         run_burnin
+        clean_scratch
         if (( ! thermal_abort )) && has_accelerator furiosa-rngd && rngd_burn_ready; then record_rngd_burn; fi
     else
         write_result 25_burnin not_collected '--burning off · 동시 부하 및 온도 측정 생략'
     fi
     record_idle_cooldown
     if (( thermal_abort )); then
-        for item in 26_memory_test 27_disk_test 28_nccl; do
+        for item in 26_memory_test 28_nccl; do
             write_result "$item" not_collected '버닝 온도 한계에 도달해 이후 부하 시험을 생략했습니다.'
         done
         clean_scratch
-        scratch_run=
         return 0
     fi
     capture 26_memory_test memory_test_view "$((test_seconds+60))" "${mem[@]}" --timeout "${test_seconds}s"
-    if [[ $inspection_type == new ]]; then
-        capture 27_disk_test fio_view "$((test_seconds+60))" "${fio[@]}" "--runtime=$test_seconds"
-    else
-        write_result 27_disk_test not_collected "$inspection_type 검수 · 디스크 부하 시험 생략"
-    fi
-    clean_scratch
-    scratch_run=
     if ! has_accelerator nvidia; then
         write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
     elif (( available_gpu_count >= nccl_gpus )); then

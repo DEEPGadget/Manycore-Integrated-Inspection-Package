@@ -89,7 +89,7 @@ initial_inspection_usage() {
   bash run-inspection.sh initial [옵션]
 
 옵션
-  --gpus all|0,2     NVIDIA 버닝 대상 GPU 번호 (기본 all)
+  --gpus all|0,2     NVIDIA 버닝 대상 GPU 번호 (기본 all, CPU·RAM과 동시 부하)
   --burn-seconds N   버닝 시간 (기본 3600초)
   --idle-seconds N   버닝 후 유휴 온도 수집 60~600초 (기본 60초)
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
@@ -137,7 +137,7 @@ run_initial_inspection() {
         printf 'GPU 버닝 생략 · --no-burn 지정\n' >&2
         burn_status=생략
     else
-        bash "$script_dir/inspection-lib/stress-tests.sh" --gpu-only --gpu-temp-limit 70 \
+        bash "$script_dir/inspection-lib/stress-tests.sh" --burn-only --gpu-temp-limit 70 \
             --gpus "$selected_gpus" --burn-seconds "$seconds" --idle-seconds "$idle_seconds" --sn "$initial_result_key" \
             --output "$initial_result_dir" || burn_rc=$?
         burn_status=$burn_rc

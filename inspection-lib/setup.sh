@@ -9,6 +9,7 @@ record_accelerators() {
 save_options() {
     local -a flags=()
     if (( run_tests )); then flags+=(--run-tests); fi
+    if (( nvme_burn )); then flags+=(--nvme-burn); fi
     if (( installed )); then flags+=(--installed); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
@@ -111,7 +112,7 @@ install_workflow() {
     printf '설치 완료. 서버를 재부팅한 뒤 같은 검수 명령을 다시 실행하면 이어서 진행합니다.\n' >&2
 }
 prepare_tests() {
-    local tool free_bytes
+    local tool
     local -a missing=() required=(stress)
     if (( ! run_tests )); then
         write_result "${prepare_item:-00_prepare}" collected '기본 수집 모드 · 부하 시험 생략'
@@ -125,17 +126,18 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error '지원되는 가속기를 확인할 수 없습니다. PCI ID와 장착 상태를 확인하세요.'
         return 1
     fi
-    if (( ${gpu_only:-0} )); then
+    if (( ${gpu_only:-0} || ${burn_only:-0} )); then
         if ! has_accelerator nvidia; then
-            write_result "${prepare_item:-00_prepare}" error '--gpu-only에 필요한 NVIDIA GPU가 없습니다.'
+            write_result "${prepare_item:-00_prepare}" error '버닝에 필요한 NVIDIA GPU가 없습니다.'
             return 1
         fi
-        required=(nvidia-smi sensors)
+        if (( gpu_only )); then required=(); fi
+        required+=(nvidia-smi sensors)
     elif has_accelerator nvidia; then
         required+=(nvidia-smi)
         if [[ $burning == on ]]; then required+=(sensors); fi
     fi
-    if (( ! ${gpu_only:-0} )) && [[ $inspection_type == new ]]; then required+=(fio); fi
+    if (( ${nvme_burn:-0} )); then required+=(fio); fi
     for tool in "${required[@]}"; do have "$tool" || missing+=("$tool"); done
     if (( ${#missing[@]} )); then
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
@@ -160,10 +162,13 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error 'RAM 시험에 사용할 메모리 여유를 확인할 수 없습니다.'
         return 1
     fi
-    if [[ $inspection_type == new ]]; then
-        free_bytes=$(df -PB1 -- "$scratch" 2>/dev/null | awk 'NR==2 {print $4}') || free_bytes=0
-        if [[ ! -d $scratch ]] || (( ${free_bytes:-0} < 2147483648 )); then
-            write_result "${prepare_item:-00_prepare}" error '디스크 시험 디렉터리에 여유 공간 2 GiB 이상이 필요합니다.'
+    if (( ${nvme_burn:-0} )); then
+        if ! has_accelerator nvidia; then
+            write_result "${prepare_item:-00_prepare}" error '--nvme-burn에는 NVIDIA 동시 버닝이 필요합니다.'
+            return 1
+        fi
+        if ! select_nvme_burn_mounts; then
+            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 사용할 마운트가 없습니다. 쓰기 권한과 가용 공간 2 GiB 이상을 확인하세요.'
             return 1
         fi
     fi
@@ -189,7 +194,7 @@ prepare_nvidia_tests() {
             return 1
         fi
     fi
-    if (( ! ${gpu_only:-0} && available_gpu_count >= nccl_gpus )); then
+    if (( ! ${gpu_only:-0} && ! ${burn_only:-0} && available_gpu_count >= nccl_gpus )); then
         if (( ${skip_install:-0} )) && [[ -z $nccl ]]; then nccl=$(find_cached_nccl); fi
         if [[ ! -x $nccl ]]; then
             write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-기존 빌드 또는 --nccl FILE을 지정하세요.}"

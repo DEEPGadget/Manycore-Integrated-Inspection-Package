@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures stress-tests progress steps; do
+for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -33,7 +33,7 @@ usage() {
   --os-context MODE      shipping | test-ssd | test | unknown
   --output DIR           결과 폴더 (기본 ~/manycore-sw-inspection/result)
   --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
-  --scratch DIR          디스크 시험 경로 (start / step 기본 ~/fio-test)
+  --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
 설치 [start / step prepare]
   --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용)
@@ -44,20 +44,22 @@ usage() {
 
 시험 [start / collect --run-tests / step tests]
   --inspection-type TYPE  new | add | rma | other (기본 new)
-                          new는 동시 부하에 디스크 포함, 그 외는 CPU·RAM·GPU
+                          GPU 버닝은 CPU·RAM 동시 부하 포함
+  --nvme-burn             new 검수에서 시험 가능한 NVMe에 동시 부하 추가
   --burning on|off        동시 버닝 설정 (기본 on)
   --gpus all|0,2          NVIDIA 버닝 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
   --burn-seconds N        버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
-  --test-seconds N        개별 RAM·디스크 시험 시간 (기본 300초)
+  --test-seconds N        개별 RAM 시험 시간 (기본 300초)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
   --nccl-gpus N           NCCL 시험 GPU 수 (기본 4)
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
   --gpu-only              NVIDIA GPU 버닝만 실행 (step tests 전용)
+  --burn-only             NVIDIA GPU·CPU·RAM 버닝만 실행 (step tests 전용)
 
-  collect --run-tests에서 NVIDIA 시험은 --nccl FILE, 신규 검수는 --scratch DIR 필요.
+  collect --run-tests에서 NVIDIA NCCL 시험에 --nccl FILE 필요.
   같은 S/N의 결과는 start에서 재개할 검수가 없거나 collect를 실행하면 교체됩니다.
   종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.
 EOF
@@ -73,7 +75,8 @@ burn_seconds=3600 test_seconds=300 nccl_gpus=4 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0
 gpu_temp_limit=75
 idle_seconds=60
-gpu_only=0
+gpu_only=0 burn_only=0 nvme_burn=0
+nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
 burning=on inspection_type=new
@@ -96,27 +99,12 @@ read_serial() {
 }
 
 apply_start_defaults() {
-    local account_home=${HOME:-} login_record account=${SUDO_USER:-}
+    local account=${SUDO_USER:-}
     case_id=${case_id:-"$(hostname)-$(date -u +%Y%m%dT%H%M%S%NZ)"}
     serial=${serial:-"$(read_serial)"}
     os_context=${os_context:-unknown}
     if [[ -n $account && $account != root ]]; then
-        if [[ -z $scratch ]]; then
-            login_record=$(getent passwd "$account") || die '실행 계정의 홈 경로를 찾을 수 없습니다.'
-            IFS=: read -r _ _ _ _ _ account_home _ <<< "$login_record"
-        fi
         result_group=${result_group:-"$(id -gn -- "$account")"}
-    fi
-    case "$mode:$step_name" in step:baseline|step:logs) return ;; esac
-    if (( gpu_only )); then return 0; fi
-    if [[ -z $scratch ]]; then
-        [[ $account_home == /* && -d $account_home ]] || die '실행 계정의 홈 디렉터리를 확인하세요.'
-        scratch="$account_home/fio-test"
-        if [[ -n $account && $account != root ]]; then
-            runuser -u "$account" -- mkdir -p -- "$scratch"
-        else
-            mkdir -p -- "$scratch"
-        fi
     fi
 }
 
@@ -133,6 +121,10 @@ parse_options() {
             --gpu-only)
                 [[ $mode == step && $step_name == tests ]] || die '--gpu-only는 step tests에서 사용할 수 있습니다.'
                 gpu_only=1; shift; continue ;;
+            --burn-only)
+                [[ $mode == step && $step_name == tests ]] || die '--burn-only는 step tests에서 사용할 수 있습니다.'
+                burn_only=1; shift; continue ;;
+            --nvme-burn) nvme_burn=1; shift; continue ;;
             --installed)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 installed=1; shift; continue ;;
@@ -257,6 +249,11 @@ validate_inspection_options() {
     fi
     case "$burning" in on|off) ;; *) die '--burning에 on 또는 off를 지정하세요.' ;; esac
     case "$inspection_type" in new|add|rma|other) ;; *) die '--inspection-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    if (( gpu_only && burn_only )); then die '--gpu-only와 --burn-only는 함께 사용할 수 없습니다.'; fi
+    if (( nvme_burn )); then
+        [[ $inspection_type == new && $burning == on && $gpu_only == 0 ]] ||
+            die '--nvme-burn은 new 검수의 동시 버닝에서 사용할 수 있습니다.'
+    fi
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
     case "$os_context" in
         shipping|test-ssd|test|unknown) ;;
@@ -319,9 +316,6 @@ fi
 validate_inspection_options
 if [[ $mode == start ]]; then
     run_tests=1
-fi
-if (( run_tests )); then
-    [[ $inspection_type != new || -d $scratch ]] || die '신규 검수에는 유효한 디스크 시험 폴더가 필요합니다.'
 fi
 normalize_inspection_paths
 require_jq

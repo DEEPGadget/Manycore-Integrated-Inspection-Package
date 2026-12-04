@@ -17,7 +17,7 @@ declare -A titles=(
     [32_log_bundle]="전체 로그"
 )
 active=()
-scratch_run=
+scratch_runs=()
 
 timestamp() { date --iso-8601=seconds; }
 have() { command -v "$1" >/dev/null; }
@@ -214,8 +214,10 @@ stop_run() {
 }
 
 clean_scratch() {
-    if [[ -n $scratch_run ]]; then
-        rm -f -- "$scratch_run/benchmark"
-        rmdir -- "$scratch_run" 2>/dev/null || :
-    fi
+    local work
+    for work in "${scratch_runs[@]}"; do
+        rm -f -- "$work/benchmark"
+        rmdir -- "$work" 2>/dev/null || :
+    done
+    scratch_runs=()
 }

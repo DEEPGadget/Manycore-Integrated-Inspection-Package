@@ -378,14 +378,15 @@ grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
 grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
 grep -Fxq '1 | 56.50 | 99.9' "$run_dir/25_burnin.log"
 test -f "$run_dir/burnin/cpu.log"
-grep -Fq 'CPU + RAM + GPU + 디스크' "$run_dir/25_burnin.log"
+grep -Fq 'CPU + RAM + GPU' "$run_dir/25_burnin.log"
 test -s "$run_dir/burnin/temperatures.csv"
 test -s "$run_dir/burnin/dimm-temperatures.tsv"
 grep -Fxq 'DIMM A1 Temp | 34 | 49' "$run_dir/25_burnin.log"
 grep -Fxq 'DIMM B1 Temp | 36.25 | 51.25' "$run_dir/25_burnin.log"
 if grep -Eq 'System Temp|DIMM C1 Temp|DIMM Voltage' "$run_dir/burnin/dimm-temperatures.tsv"; then exit 1; fi
 grep -q '종료 코드: 0' "$run_dir/26_memory_test.log"
-grep -q 'write | 20 MiB/s' "$run_dir/27_disk_test.log"
+grep -Fq -- '--nvme-burn 미지정' "$run_dir/27_disk_test.log"
+test ! -e "$run_dir/burnin/disk.json"
 test "$(grep -cF 'Avg bus bandwidth : 41' "$run_dir/28_nccl.log")" -eq 2
 grep -Fq '실제 통신 경로: SHM (1)' "$run_dir/28_nccl.log"
 grep -Fq '실제 통신 경로: P2P/CUMEM (1)' "$run_dir/28_nccl.log"
@@ -449,15 +450,14 @@ test "$wait_status" -eq 3
 default_root="$base/operator home/manycore-sw-inspection"
 default_manifest=$(find "$default_root/result" -name manifest.json)
 test -f "$default_manifest"
-test -d "$base/operator home/fio-test"
-test "$(stat -c %U "$base/operator home/fio-test")" = inspection-operator
+test ! -d "$base/operator home/fio-test"
 test "$(stat -c %G "$default_root/result")" = "$(id -gn inspection-operator)"
 test ! -d "$base/no-args/result"
 jq -e '.stage=="awaiting_reboot" and .os_context=="unknown"
     and (.case_id|length)>0 and (.serial|length)>0' "$default_manifest"
-jq -e --arg scratch "$base/operator home/fio-test" '
+jq -e '
     . as $args | index("--scratch") as $i | index("--burn-seconds") as $j |
-    $args[$i+1]==$scratch and $args[$j+1]=="3600"' "$(dirname "$default_manifest")/.resume.json"
+    $args[$i+1]=="" and $args[$j+1]=="3600"' "$(dirname "$default_manifest")/.resume.json"
 default_resume="$(dirname "$default_manifest")/.resume.json"
 test "$(saved_option "$default_resume" --idle-seconds)" = 60
 cat > "$base/bin/sleep" <<'EOF'
@@ -475,7 +475,6 @@ jq -e '.stage=="ready_for_review" and .items["28_nccl"].status=="collected"' "$d
 grep -Fq 'GPU | GPU 0 | Core [nvidia-smi] | 34 | 34 | 34' "$(dirname "$default_manifest")/idle-temperatures.log"
 grep -Eq ',60,GPU,GPU 0,Core,34,0,nvidia-smi$' "$(dirname "$default_manifest")/idle-temperatures/gpu.csv"
 verify_files "$default_manifest"
-test -z "$(ls -A "$base/operator home/fio-test")"
 
 cat > "$base/bin/dnf" <<'EOF'
 #!/bin/sh
