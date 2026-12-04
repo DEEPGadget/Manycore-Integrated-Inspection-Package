@@ -79,7 +79,7 @@ run_independent_step() {
     else
         init_results
     fi
-    trap 'publish_manycore_result || :' EXIT
+    trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
     validate_inspection_options
     normalize_inspection_paths
     trap stop_run INT TERM

@@ -1,30 +1,45 @@
 #!/usr/bin/env bash
 # The vendor archive and the two complete OS exports are independent.
 collect_grabber_archive() {
-    local work=$1 raw=$2 rc=0
+    local work=$1 raw=$2 rc=0 name=log-grabber revision
     local script="$setup_workdir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
     if [[ ! -r $script && $setup_workdir == "$manycore_build_dir" ]]; then
         script="$script_dir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
     fi
     if [[ ! -r $script ]]; then
+        grabber_failure='실행 파일을 찾을 수 없습니다.'
         printf 'Log-Grabber script missing: %s\n' "$script" >> "$raw"
         return 1
     fi
-    printf '[진단] Log-Grabber 실행\n' >&2
+    revision=unknown
+    if [[ -e ${script%/*}/.git ]]; then
+        revision=$(as_manycore_operator git -C "${script%/*}" rev-parse --short HEAD 2>/dev/null) || revision=unknown
+    fi
+    printf '[Log-Grabber] SKIP_TOOLS=1 bash %q %q · revision %s\n' "$script" "$name" "$revision" >> "$raw"
+    printf '[진단] Log-Grabber 실행 · 출력 이름 %s\n' "$name" >&2
     run_command_live 900 "$work/grabber.stdout" "$work/grabber.stderr" env SKIP_TOOLS=1 \
-        bash -c 'cd -- "$1" || exit; exec bash "$2" log-grabber' bash "$work" "$script" || rc=$?
+        bash -c 'cd -- "$1" || exit; exec bash "$2" "$3"' bash "$work" "$script" "$name" || rc=$?
     cat "$work/grabber.stdout" "$work/grabber.stderr" >> "$raw"
     if (( rc )); then
+        grabber_failure="종료 코드 $rc"
         printf 'Log-Grabber exited with code %s.\n' "$rc" >> "$raw"
         return 1
     fi
-    if [[ ! -s $work/log-grabber.tar.gz || -L $work/log-grabber.tar.gz ]] ||
-        ! tar -tzf "$work/log-grabber.tar.gz" > "$work/grabber.contents" 2>> "$raw" ||
+    if [[ ! -s $work/$name.tar.gz || -L $work/$name.tar.gz ]]; then
+        grabber_failure='아카이브 파일이 생성되지 않았습니다.'
+        printf 'Log-Grabber did not create %s.tar.gz.\n' "$name" >> "$raw"
+        return 1
+    fi
+    if ! tar -tzf "$work/$name.tar.gz" > "$work/grabber.contents" 2>> "$raw" ||
         [[ ! -s $work/grabber.contents ]]; then
+        grabber_failure='아카이브가 비어 있거나 손상됐습니다.'
         printf 'Log-Grabber did not produce a valid archive.\n' >> "$raw"
         return 1
     fi
-    mv -- "$work/log-grabber.tar.gz" "$run_dir/attachments/"
+    if ! mv -- "$work/$name.tar.gz" "$run_dir/attachments/" 2>> "$raw"; then
+        grabber_failure='아카이브를 첨부 폴더에 저장할 수 없습니다.'
+        return 1
+    fi
 }
 
 collect_package_inventory() {
@@ -68,7 +83,7 @@ collect_var_log_archive() {
 
 collect_log_bundle() {
     local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size nvidia=0
-    local status=collected summary= attachments='[]'
+    local status=collected summary= attachments='[]' grabber_failure= inventory_ready=0
     local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz dmesg.log)
     mkdir -p -- "$run_dir/attachments"
     work=$(mktemp -d -- "$run_dir/.log-collection.XXXXXXXX")
@@ -78,13 +93,21 @@ collect_log_bundle() {
         summary='Log-Grabber 진단 아카이브 수집 완료'
     else
         status=error
-        summary='Log-Grabber 진단 아카이브 미수집 · 원본 확인'
+        summary="Log-Grabber 진단 아카이브 미수집 · $grabber_failure"
     fi
     if collect_package_inventory "$work" "$run_dir/$raw"; then
+        inventory_ready=1
         summary+=$'\n'"설치 패키지 수집 완료 · $(( $(wc -l < "$run_dir/attachments/installed-packages.tsv") - 2 ))개"
     else
         status=error
         summary+=$'\n설치 패키지 미수집 · 원본 확인'
+    fi
+    if [[ $inspection_type == software ]]; then
+        if (( inventory_ready )); then
+            collect_additional_packages "$run_dir/attachments/installed-packages.tsv" "$work"
+        else
+            write_result 34_additional_packages not_collected '설치 패키지 전체 목록을 먼저 수집해야 합니다.'
+        fi
     fi
     if collect_var_log_archive "$work" "$run_dir/$raw"; then
         summary+=$'\n/var/log 수집 완료'
@@ -120,7 +143,7 @@ collect_log_bundle() {
             '. + [{path:$path, filename:$name, media_type:$type, size_bytes:$size}]' <<< "$attachments")
     done
     # Delete only this run's temporary collection files, including invalid archives.
-    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,var-log.stdout,var-log.stderr,var-log.tar.gz}
+    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,os-package-keys,var-log.stdout,var-log.stderr,var-log.tar.gz}
     rmdir -- "$work" 2>/dev/null || :
     printf '\n%s\n' "$summary" >&2
     write_result "$id" "$status" "$summary" "$raw" '' "$attachments"

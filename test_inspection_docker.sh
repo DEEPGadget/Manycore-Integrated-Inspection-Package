@@ -262,7 +262,7 @@ verify_files() {
     started_at=$(jq -er '.started_at' "$1")
     context=$(jq -er '.os_context' "$1")
     folder=$(dirname "$1")
-    jq -e '(.items|length)==34 and .items["33_system_versions"].status=="collected" and (has("decision")|not)' "$1" >/dev/null
+    jq -e '(.items|length)==35 and .items["33_system_versions"].status=="collected" and (has("decision")|not)' "$1" >/dev/null
     jq -r '.items[].log' "$1" | while IFS= read -r file; do
         test -f "$folder/$file" || exit 1
         test "$(sed -n '1p' "$folder/$file")" = "검수 시작 시각: $started_at" || exit 1
@@ -425,7 +425,7 @@ for dir in basic blocked; do
 done
 jq -e '.stage=="ready_for_review"' "$base/basic"/inspection_*/raw/*/manifest.json
 jq -e '.stage=="blocked"' "$base/blocked"/inspection_*/raw/*/manifest.json
-jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename)==["installed-packages.tsv","var-log.tar.gz"])' \
+jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename) | contains(["installed-packages.tsv","var-log.tar.gz"]) and (index("log-grabber.tar.gz") | not))' \
     "$base/basic"/inspection_*/raw/*/manifest.json
 
 mkdir -p "$base/invalid-bundle/projects/deepgadget-log-grabber"
@@ -435,8 +435,9 @@ printf 'invalid gzip contents\n' > "$1.tar.gz"
 EOF
 bash /work/run-inspection.sh collect --case-id invalid-bundle --serial SIM --os-context test \
     --output "$base/invalid-result" --setup-workdir "$base/invalid-bundle"
-jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename)==["installed-packages.tsv","var-log.tar.gz"])' \
+jq -e '.items["32_log_bundle"] | .status=="error" and (.attachments | map(.filename) | contains(["installed-packages.tsv","var-log.tar.gz"]) and (index("log-grabber.tar.gz") | not))' \
     "$base/invalid-result"/inspection_*/raw/*/manifest.json
+grep -Fq '아카이브가 비어 있거나 손상됐습니다.' "$base/invalid-result"/inspection_*/software/32_log_bundle.log
 
 mv "$base/nvidia-smi.saved" "$base/bin/nvidia-smi"
 mkdir "$base/no-args"
@@ -526,7 +527,7 @@ bash /work/run-inspection.sh --inspection-type hardware --release-type rma --cas
 jq -e '.case_id=="hw" and .inspection_type=="hardware" and .release_type=="rma" and .burning=="off"' \
     "$case_dir/hardware/manifest.json"
 test -r "$case_dir/hardware/hw/serials.csv"
-jq -e '.items | has("33_system_versions") | not' "$case_dir/hardware/manifest.json"
+jq -e '.items | (has("33_system_versions") or has("34_additional_packages")) | not' "$case_dir/hardware/manifest.json"
 grep -Eq '^OS 배포판[[:blank:]]+\|[[:blank:]]+Ubuntu' "$case_dir/software/33_system_versions.log"
 grep -Eq '^Python 3[[:blank:]]+\|[[:blank:]]+미설치$' "$case_dir/software/33_system_versions.log"
 test -L "$case_dir/software"
@@ -659,7 +660,7 @@ printf 'Bash workflow passed without Python\n'
 
 mkdir -p "$base/driver-setup" "$base/inspection-lib" "$base/driver-bin"
 cp /work/setup/{setup-inspection,install-tenstorrent,install-furiosa,npu-driver-apt,build-rngd-burn}.sh "$base/driver-setup/"
-cp /work/inspection-lib/{accelerators,execution-log,results,rngd-burn,storage,text-log}.sh "$base/inspection-lib/"
+cp /work/inspection-lib/{accelerators,execution-log,package-origins,results,rngd-burn,storage,text-log}.sh "$base/inspection-lib/"
 cat > "$base/driver-setup/install-projects.sh" <<'EOF'
 #!/bin/sh
 set -eu

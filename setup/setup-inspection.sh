@@ -34,6 +34,11 @@ if [[ ! -r $script_dir/install-projects.sh ]]; then
     exit 1
 fi
 source "$script_dir/../inspection-lib/accelerators.sh"
+source "$script_dir/../inspection-lib/package-origins.sh"
+if [[ ${MANYCORE_PACKAGE_TRACKING:-} != 1 ]]; then
+    begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2
+    trap 'finish_package_tracking || :' EXIT
+fi
 
 log_dir="$manycore_logs_dir/setup-inspection"
 ensure_manycore_output_dir "$log_dir"
@@ -120,6 +125,7 @@ run_stage '[7/9] Installing the Gadgetini host collector' \
 run_stage '[8/9] Applying power and boot settings' \
     bash "$script_dir/apply-system-settings.sh" boot "$accelerators" </dev/null
 
+finish_package_tracking || :
 modules_after=$(kernel_modules_snapshot)
 reboot_reasons=()
 if [[ $modules_before != "$modules_after" ]]; then reboot_reasons+=('설치된 커널 모듈 변경'); fi

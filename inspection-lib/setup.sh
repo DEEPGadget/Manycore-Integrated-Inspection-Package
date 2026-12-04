@@ -51,9 +51,10 @@ install_workflow() {
     local -a argv=(bash "$setup_script" --no-reboot)
     if [[ -n $driver || -n $cuda ]]; then argv+=("${driver:-latest}"); fi
     [[ -z $cuda ]] || argv+=("$cuda")
+    begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2
     stage installing
     run_command_live 7200 "$run_dir/raw/setup.log" "$run_dir/raw/setup.stderr.log" \
-        env GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
+        env GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 MANYCORE_PACKAGE_TRACKING=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
         bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash \
         "$setup_workdir" "${argv[@]}" || rc=$?
     cat "$run_dir/raw/setup.stderr.log" >> "$run_dir/raw/setup.log"
@@ -95,6 +96,7 @@ install_workflow() {
         fi
         rngd_tool_dir=$(rngd_cached_build)/rngd-tools
     fi
+    finish_package_tracking || :
     installed=1
     save_options
     if (( ! setup_needs_reboot )); then

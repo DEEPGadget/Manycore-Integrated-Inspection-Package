@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn setup collect initial-inspection log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl rngd-burn setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -157,12 +157,15 @@ require_jq() {
     [[ $EUID == 0 && $skip_install == 0 && ( $mode == start || ( $mode == step && $step_name == prepare ) ) ]] ||
         die 'jq가 필요합니다. 설치 후 다시 실행하세요.'
     printf '검수 결과 생성에 필요한 jq를 설치합니다.\n' >&2
+    local rc=0
+    begin_package_tracking || :
     if have apt-get; then
-        apt-get update >&2
-        DEBIAN_FRONTEND=noninteractive apt-get install -y jq >&2
+        (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y jq) >&2 || rc=$?
     elif have dnf; then
-        dnf install -y jq >&2
+        dnf install -y jq >&2 || rc=$?
     fi
+    finish_package_tracking || :
+    (( rc == 0 )) || return "$rc"
     have jq || die 'jq를 설치할 수 없습니다.'
 }
 
@@ -255,7 +258,7 @@ resume() {
         die '관리자 소유의 검수 실행 파일을 지정하세요.'
     exec {run_lock}< "$run_dir"
     flock -xn "$run_lock" || die '이 검수 실행은 이미 진행 중입니다.'
-    trap 'publish_manycore_result || :' EXIT
+    trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
     [[ $(jq -r '.stage' "$manifest") == awaiting_reboot ]] || die '재부팅 대기 상태에서만 재개할 수 있습니다.'
     announce
     if [[ $(jq -r '.setup_boot_id' "$manifest") == "$(boot_id)" ]]; then
@@ -392,7 +395,7 @@ if [[ $mode == start ]]; then
     if [[ $inspection_type == software ]] && (( ! skip_install )); then require_setup_workdir; fi
 fi
 init_results
-trap 'publish_manycore_result || :' EXIT
+trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
 trap stop_run INT TERM
 announce
 if [[ $mode == start && $inspection_type == software ]] && (( ! skip_install )); then

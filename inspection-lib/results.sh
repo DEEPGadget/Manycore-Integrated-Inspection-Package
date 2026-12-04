@@ -17,6 +17,7 @@ declare -A titles=(
     [27_disk_test]="Disk Stress Test" [28_nccl]="Multi-GPU NCCL Test"
     [29_raid_events]="RAID 이벤트" [30_dmesg]="OS Log" [31_sel]="IPMI SEL"
     [32_log_bundle]="전체 로그" [33_system_versions]="OS 및 주요 패키지 버전"
+    [34_additional_packages]="서버 추가 설치 패키지"
 )
 active=()
 scratch_runs=()
@@ -109,7 +110,7 @@ init_results() {
     if [[ ${host,,} == test-ssd ]]; then os_context=test-ssd; fi
     {
         for item in "${!titles[@]}"; do
-            if [[ $inspection_type != software && $item == 33_system_versions ]]; then continue; fi
+            if [[ $inspection_type != software && ( $item == 33_system_versions || $item == 34_additional_packages ) ]]; then continue; fi
             printf '%s\t%s\n' "$item" "${titles[$item]}"
         done
     } | jq -Rn --arg case "$case_id" --arg serial "$serial" --arg host "$host" \
