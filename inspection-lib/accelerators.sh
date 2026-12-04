@@ -15,12 +15,32 @@ has_accelerator() {
     grep -Fxq -- "$1" <<< "$accelerators"
 }
 
+show_nvidia_with_serials() {
+    local serials
+    nvidia-smi || return
+    printf '\nNVIDIA GPU 시리얼 번호\n'
+    if serials=$(nvidia-smi --query-gpu=index,pci.bus_id,serial --format=csv,noheader,nounits) &&
+        awk -F ',[[:space:]]*' '
+            $1 ~ /^[0-9]+$/ && NF>=2 {
+                if (!rows++) print "GPU | PCI 주소     | S/N"
+                address=$2
+                if (length(address)==16) sub(/^0000/,"",address)
+                serial=$3
+                if (tolower(serial) ~ /^(\[?(n\/a|not supported)\]?|)$/) serial="미수집"
+                printf "%-3s | %-12s | %s\n",$1,address,serial
+            }
+            END {if (!rows) exit 1}' <<< "$serials"; then
+        return 0
+    fi
+    printf 'NVIDIA GPU 시리얼 번호를 읽을 수 없습니다.\n'
+}
+
 show_accelerators() {
     local vendor rc=0
     for vendor in "$@"; do
-        printf '\n[%s]\n' "$vendor"
+        if (( $# > 1 )) || [[ $vendor != nvidia ]]; then printf '\n[%s]\n' "$vendor"; fi
         case "$vendor" in
-            nvidia) nvidia-smi || rc=1 ;;
+            nvidia) show_nvidia_with_serials || rc=1 ;;
             tenstorrent) tt-smi -ls || rc=1 ;;
             furiosa-rngd) furiosa-smi info --format full || rc=1 ;;
             furiosa-warboy) furiosactl info || rc=1 ;;

@@ -122,7 +122,7 @@ inspection_sections() {
         if [[ $item == 12_pcie ]]; then
             awk -F '[[:blank:]]+[|][[:blank:]]+' '
                 BEGIN {n=split("2.5 5 8 16 32 64 128",speed," ")}
-                NF==7 && $1 ~ /^[0-9]+$/ && $2 ~ /^[[:xdigit:]:]+\.[0-7]$/ &&
+                (NF==7 || NF==8) && $1 ~ /^[0-9]+$/ && $2 ~ /^[[:xdigit:]:]+\.[0-7]$/ &&
                     ($4 in speed) && ($5 in speed) && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+$/ {
                     sub(/^00000000:/,"0000:",$2)
                     printf "%s  3D controller  Speed %sGT/s, Width x%s  Speed %sGT/s, Width x%s\n",$2,speed[$4],$6,speed[$5],$7

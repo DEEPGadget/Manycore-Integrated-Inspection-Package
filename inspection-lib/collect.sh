@@ -5,9 +5,18 @@ gpu_capture() {
 }
 cpu_view() { awk -F: '$1 ~ /^(Model name|Socket\(s\)|Core\(s\) per socket|Thread\(s\) per core|CPU\(s\))$/'; }
 csv_view() { awk -F', *' 'NF>1 {gsub(/, */, " | "); print; n++} END {if (!n) exit 1}'; }
-pcie_view() {
-    printf '측정 구간: %s\nGPU | PCI 주소 | 사용률 %% | 현재 Gen | 최대 Gen | 현재 폭 | 최대 폭\n' "$pcie_phase"
-    csv_view
+pcie_gpu_view() {
+    awk -F ',[[:space:]]*' '
+        NF>=8 && $1 ~ /^[0-9]+$/ {
+            if (!rows++) print "GPU | PCI 주소 | 사용률 % | 현재 Gen | 최대 Gen | 현재 폭 | 최대 폭 | 장치 이름"
+            address=$2
+            if (length(address)==16) sub(/^0000/,"",address)
+            name=$8
+            for (i=9;i<=NF;i++) name=name ", " $i
+            sub(/^"/,"",name); sub(/"$/,"",name)
+            printf "%s | %s | %s | %s | %s | %s | %s | %s\n",$1,address,$3,$4,$5,$6,$7,name
+        }
+        END {if (!rows) exit 1}'
 }
 persistence_view() { printf 'GPU | Persistence Mode\n'; csv_view; }
 memory_view() {
@@ -109,7 +118,7 @@ pci_other_view() {
             device=substr($0,RSTART+RLENGTH)
             label=tolower(device)
             type=""
-            if (code=="0604" && label ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[0-9]+/)
+            if (code=="0604" && label ~ /\[10b5:[[:xdigit:]]+\]|switchtec|pcie switch|pci express switch|(^|[[:space:]])pex[[:space:]]*[0-9]+/)
                 type="PCIe 스위치"
             else if (code=="0207" || (code ~ /^02/ && label ~ /infiniband/))
                 type="InfiniBand"
@@ -146,9 +155,94 @@ raid() {
         write_result "$id" not_collected 'StorCLI를 찾을 수 없습니다. RAID 장착 여부를 확인하세요.'
     fi
 }
+pci_link_attribute() {
+    local path=$1 value
+    if [[ -r $path ]] && IFS= read -r value 2>/dev/null < "$path" && [[ -n $value ]]; then
+        printf '%s' "$value"
+    else
+        printf '%s' '-'
+    fi
+}
+
+pcie_switch_view() {
+    local address device port found=0
+    while IFS=$'\t' read -r address device; do
+        if [[ ! $address =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]]; then continue; fi
+        if (( ! found )); then
+            printf 'PCI 주소 | 현재 링크 속도 | 최대 링크 속도 | 현재 폭 | 최대 폭 | 장치 이름\n'
+            found=1
+        fi
+        if [[ ${device,,} == *'[10b5:'* && ${device,,} != *pex* ]]; then
+            device="PLX/Broadcom PEX · $device"
+        fi
+        port="/sys/bus/pci/devices/$address"
+        printf '%s | %s | %s | %s | %s | %s\n' "$address" \
+            "$(pci_link_attribute "$port/current_link_speed")" "$(pci_link_attribute "$port/max_link_speed")" \
+            "$(pci_link_attribute "$port/current_link_width")" "$(pci_link_attribute "$port/max_link_width")" "$device"
+    done < <(pci_other_view | awk -F ' [|] ' '$1=="PCIe 스위치" {print $2 "\t" $3}')
+}
+
 pcie() {
-    local pcie_phase=$1
-    gpu_capture 12_pcie pcie_view index,pci.bus_id,utilization.gpu,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max
+    local phase=$1 raw=raw/12_pcie.log inventory="$run_dir/raw/10_other_pci.log"
+    local gpu_output="$run_dir/raw/.pcie-gpu.stdout" gpu_error="$run_dir/raw/.pcie-gpu.stderr"
+    local body="측정 구간: $phase" gpu_table gpu_inventory switches status=collected rc=0
+    printf '\n[12_pcie] PCIe 연결 상태 · %s\n' "$phase" >&2
+    : > "$run_dir/$raw"
+    if has_accelerator nvidia; then
+        run_command 30 "$gpu_output" "$gpu_error" nvidia-smi \
+            --query-gpu=index,pci.bus_id,utilization.gpu,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,name \
+            --format=csv,noheader,nounits || rc=$?
+        cat -- "$gpu_output" "$gpu_error" >> "$run_dir/$raw"
+        if (( rc == 0 )) && gpu_table=$(pcie_gpu_view < "$gpu_output"); then
+            body+=$'\n\nNVIDIA GPU\n'"$gpu_table"
+        elif (( rc )); then
+            status=error
+            body+=$'\n\n'"NVIDIA GPU 링크 수집 실패 · 종료 코드 $rc"
+        else
+            status=error
+            body+=$'\n\nNVIDIA GPU 링크 조회 결과가 비어 있습니다.'
+        fi
+        rm -f -- "$gpu_output" "$gpu_error"
+    fi
+
+    if [[ ! -s $inventory ]] || ! jq -e '.items["10_other_pci"].status=="collected"' "$manifest" >/dev/null; then
+        inventory="$run_dir/raw/12_pcie-inventory.log"
+        if ! run_command 30 "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" lspci -Dnn; then
+            : > "$inventory"
+            cat "$run_dir/raw/12_pcie-inventory.stderr" >> "$run_dir/$raw"
+        fi
+    fi
+    if [[ -s $inventory ]]; then
+        if ! has_accelerator nvidia; then
+            cat "$inventory" >> "$run_dir/$raw"
+        elif [[ $status == error ]]; then
+            gpu_inventory=$(awk '
+                $0 ~ /\[10de:[[:xdigit:]]+\]/ &&
+                match($0,/\[(0300|0302|0380|1200)\]:[[:space:]]*/) {
+                    if (!rows++) print "PCI 주소 | 장치 이름"
+                    print $1 " | " substr($0,RSTART+RLENGTH)
+                }' "$inventory")
+            if [[ -n $gpu_inventory ]]; then
+                body+=$'\n\nNVIDIA GPU (PCI 장치 정보)\n'"$gpu_inventory"
+                printf '\n%s\n' "$gpu_inventory" >> "$run_dir/$raw"
+            fi
+        fi
+        switches=$(pcie_switch_view < "$inventory")
+        if [[ -n $switches ]]; then
+            body+=$'\n\nPCIe 스위치\n'"$switches"
+            printf '\n%s\n' "$switches" >> "$run_dir/$raw"
+        elif has_accelerator nvidia; then
+            body+=$'\n\nPCIe 스위치 감지 안 됨'
+        else
+            # Preserve the PCI inventory view on hosts with other accelerators and no switch.
+            body+=$'\n\n'"$(cat "$inventory")"
+        fi
+    else
+        status=error
+        body+=$'\n\nPCIe 스위치 목록을 읽을 수 없습니다.'
+    fi
+    printf '%s\n' "$body" | format_report_log | align_report_tables >&2
+    write_result 12_pcie "$status" "$body" "$raw"
 }
 gadgetini_pwm_view() {
     jq -er '
@@ -185,9 +279,7 @@ collect_baseline() {
     capture 05_cpu cpu_view 30 lscpu
     capture 06_memory memory_view 30 dmidecode -t 17
     collect_inspection_storage "${excluded_disks[@]}"
-    if [[ $accelerators == nvidia ]]; then
-        capture 08_gpu verbatim 30 nvidia-smi
-    elif [[ -n $accelerators ]]; then
+    if [[ -n $accelerators ]]; then
         local -a kinds
         mapfile -t kinds <<< "$accelerators"
         capture 08_gpu verbatim 120 bash "$script_dir/inspection-lib/accelerators.sh" "${kinds[@]}"
@@ -197,11 +289,7 @@ collect_baseline() {
     capture 09_infiniband rdma_view 30 rdma link show
     capture 10_other_pci pci_other_view 30 lspci -Dnn
     raid 11_raid_status /call/vall show
-    if has_accelerator nvidia; then
-        pcie '부하 시험 전'
-    else
-        capture 12_pcie cat 30 lspci -Dnn
-    fi
+    pcie '부하 시험 전'
     capture 13_network network_view 30 ip -j address show
     collect_inspection_usb "${excluded_disks[@]}"
     capture 15_psu psu_view 30 ipmitool sensor

@@ -18,6 +18,9 @@ cat > "$base/bin/lspci" <<'EOF'
 #!/bin/sh
 case "$1" in
     -Dn) printf '%s\n' "${MOCK_PCI-0000:01:00.0 0302: 10de:2684 (rev a1)}" ;;
+    -Dnn) printf '%s\n' \
+        '0000:01:00.0 3D controller [0302]: NVIDIA [10de:2684]' \
+        '0000:02:00.0 PCI bridge [0604]: Broadcom / LSI PEX 88096 [10b5:8800] (rev b0)' ;;
     *) printf '%s\n' '0000:01:00.0 3D controller [0302]: NVIDIA [10de:2684]' ;;
 esac
 EOF
@@ -53,6 +56,8 @@ i=0
 while [ "$i" -lt "${MOCK_GPU_COUNT:-8}" ]; do
     case "$1" in
         -L) printf 'GPU %s: Mock NVIDIA GPU (UUID: GPU-00000000-0000-0000-0000-%012d)\n' "$i" "$i";;
+        --query-gpu=index,pci.bus_id,serial) printf '%d, 00000000:0%d:00.0, MOCK-SN-%d\n' "$i" "$i" "$i";;
+        --query-gpu=index,pci.bus_id,utilization.gpu,*,name) echo "$i, 0000:0$i:00.0, 95, 5, 5, 16, 16, Mock NVIDIA GPU";;
         --query-gpu=index,pci.bus_id,*) echo "$i, 0000:0$i:00.0, 95, 5, 5, 16, 16";;
         --query-gpu=index,persistence_mode) echo "$i, Enabled";;
         --query-gpu=index,temperature.gpu) echo "$i, 34";;
@@ -371,11 +376,15 @@ grep -Fxq './sw-inspection-fixture/nested/service.log.1.gz' "$base/var-log.membe
 tar -tvzf "$run_dir/attachments/var-log.tar.gz" './sw-inspection-fixture/external-link' |
     grep -Fq './sw-inspection-fixture/external-link -> /etc/os-release'
 nvidia-smi > "$base/nvidia-smi.expected"
-tail -n +3 "$run_dir/08_gpu.log" | cmp "$base/nvidia-smi.expected" -
-cmp "$base/nvidia-smi.expected" "$run_dir/raw/08_gpu.log"
+nvidia_lines=$(wc -l < "$base/nvidia-smi.expected")
+cmp "$base/nvidia-smi.expected" <(sed -n "3,$((nvidia_lines+2))p" "$run_dir/08_gpu.log")
+cmp "$base/nvidia-smi.expected" <(sed -n "1,${nvidia_lines}p" "$run_dir/raw/08_gpu.log")
+grep -Eq '^0 +\| 0000:00:00.0 +\| MOCK-SN-0$' "$run_dir/08_gpu.log"
 test "$(grep -c 'Mock NVIDIA GPU' "$run_dir/08_gpu.log")" -eq 8
 grep -q 'Driver Version: 580.196.07' "$run_dir/08_gpu.log"
 grep -q 'Burn-In 실행 중' "$run_dir/12_pcie.log"
+grep -Eq '^0 +\| 0000:00:00.0 .*\| Mock NVIDIA GPU$' "$run_dir/12_pcie.log"
+grep -Eq '^0000:02:00.0 .*\| Broadcom / LSI PEX 88096' "$run_dir/12_pcie.log"
 grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
 grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"
