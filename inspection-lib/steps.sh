@@ -93,15 +93,26 @@ run_independent_step() {
                 stage step_complete
                 return 0
             fi
-            run_tests=1
-            require_setup_workdir
-            # Build paths from a previous installation belong to that build.
-            rngd_tool_dir=
-            if [[ $nccl == "$manycore_build_dir/inspections/"* ]]; then nccl=; fi
-            install_workflow
-            if (( setup_needs_reboot )); then
-                record_step_completion prepare completed
-                return 3
+            if jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
+                if [[ -n $installed_boot && $installed_boot == "$(boot_id)" ]]; then
+                    printf '설치 후 서버를 재부팅한 다음 prepare를 다시 실행하세요.\n' >&2
+                    return 3
+                fi
+                finish_tt_firmware_prepare || return
+            else
+                run_tests=1
+                require_setup_workdir
+                # Build paths from a previous installation belong to that build.
+                rngd_tool_dir=
+                if [[ $nccl == "$manycore_build_dir/inspections/"* ]]; then nccl=; fi
+                install_workflow
+                if (( setup_needs_reboot )); then
+                    if ! jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
+                        record_step_completion prepare completed
+                    fi
+                    return 3
+                fi
+                finish_tt_firmware_prepare || return
             fi ;;
         baseline)
             save_options
@@ -113,6 +124,10 @@ run_independent_step() {
             if [[ -n $installed_boot && $installed_boot == "$(boot_id)" ]]; then
                 printf '설치 후 서버를 재부팅한 다음 tests를 실행하세요.\n' >&2
                 return 3
+            fi
+            if jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
+                finish_tt_firmware_prepare || return
+                record_step_completion prepare completed
             fi
             if [[ $inspection_type == software ]]; then run_tests=1; fi
             update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \

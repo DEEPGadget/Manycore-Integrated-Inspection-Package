@@ -20,7 +20,7 @@ driver=$(package_spec tenstorrent-dkms "${1:-}")
 tool=$(package_spec tt-smi "${2:-}")
 read_npu_host
 install_npu_packages tenstorrent https://ppa.tenstorrent.com/ubuntu/ "$codename" \
-    https://ppa.tenstorrent.com/tt-pkg-key.asc manycore-tenstorrent "$driver" "$tool"
+    https://ppa.tenstorrent.com/tt-pkg-key.asc manycore-tenstorrent "$driver" "$tool" psmisc
 
 launcher=/usr/local/bin/tt-smi
 if smi_display_version=$(/usr/bin/tt-smi --version 2>&1); then

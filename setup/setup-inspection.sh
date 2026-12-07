@@ -119,8 +119,12 @@ if has_accelerator nvidia; then
 fi
 run_stage '[6/9] Cloning inspection tools into the managed projects directory' \
     bash "$script_dir/install-projects.sh" "${clone_args[@]}" </dev/null
-run_stage '[7/9] Installing the Gadgetini host collector' \
-    bash "$script_dir/install-gadgetini.sh" </dev/null
+if [[ ${MANYCORE_INSTALL_GADGETINI:-1} == 1 ]]; then
+    run_stage '[7/9] Installing the Gadgetini host collector' \
+        bash "$script_dir/install-gadgetini.sh" </dev/null
+else
+    printf '\n[7/9] Skipping Gadgetini for this serial number.\n' | as_manycore_operator tee -a -- "$log_file"
+fi
 
 run_stage '[8/9] Applying power and boot settings' \
     bash "$script_dir/apply-system-settings.sh" boot "$accelerators" </dev/null

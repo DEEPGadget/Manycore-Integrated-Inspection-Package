@@ -37,7 +37,7 @@ disarm_resume() {
 host_setup_fingerprint() {
     local detected
     detected=$(detect_accelerators) || return
-    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected"
+    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected" "gadgetini=$install_gadgetini"
     sha256sum -- "$setup_script" /etc/os-release
 }
 
@@ -80,14 +80,18 @@ save_host_setup() (
 run_host_setup() {
     local rc=0
     run_command_live 7200 "$run_dir/raw/setup.log" "$run_dir/raw/setup.stderr.log" \
-        env GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 MANYCORE_PACKAGE_TRACKING=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
+        env "MANYCORE_INSTALL_GADGETINI=$install_gadgetini" GIT_TERMINAL_PROMPT=0 MANYCORE_DEFER_RNGD_BUILD=1 MANYCORE_PACKAGE_TRACKING=1 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
         bash -c 'cd -- "$1" || exit; shift; exec "$@"' bash "$setup_workdir" "$@" || rc=$?
     cat "$run_dir/raw/setup.stderr.log" >> "$run_dir/raw/setup.log" || return
     return "$rc"
 }
 
 prepare_host_setup() {
-    local origin state_dir state setup_lock fingerprint rc=0
+    local origin state_dir state setup_lock fingerprint rc=0 install_gadgetini=1
+    if [[ $mode == step ]]; then
+        install_gadgetini=0
+        if [[ ${serial^^} == DG[5-9]* ]]; then install_gadgetini=1; fi
+    fi
     if [[ $setup_script != "$script_dir/setup/setup-inspection.sh" ]] || ! origin=$(package_origin_dir); then
         run_host_setup "$@"
         return
@@ -170,6 +174,9 @@ install_workflow() {
     finish_package_tracking || :
     installed=1
     save_options
+    if [[ $mode == step ]] && has_accelerator tenstorrent; then
+        update_manifest '.tt_firmware_prepare = {status:"pending",target:"19.6.0",log:"raw/setup-tt-firmware.log"}'
+    fi
     if (( ! setup_needs_reboot )); then
         update_manifest '.setup_boot_id = null'
         write_result 00_prepare collected '설치 완료 · 재부팅 필요 없음' raw/setup.log
@@ -181,6 +188,20 @@ install_workflow() {
     stage awaiting_reboot
     printf '설치 완료. 서버를 재부팅한 뒤 같은 검수 명령을 다시 실행하면 이어서 진행합니다.\n' >&2
 }
+finish_tt_firmware_prepare() {
+    if ! jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then return 0; fi
+    local log=raw/setup-tt-firmware.log
+    if ! run_command_live 1800 "$run_dir/$log" "$run_dir/raw/setup-tt-firmware.stderr" \
+        bash "$script_dir/setup/update-tt-firmware.sh" --upgrade-if-older --version 19.6.0; then
+        cat "$run_dir/raw/setup-tt-firmware.stderr" >> "$run_dir/$log"
+        write_result 00_prepare error "Tenstorrent 펌웨어 준비 실패 · 원본: $log" "$log"
+        stage blocked
+        return 2
+    fi
+    update_manifest '.tt_firmware_prepare.status = "completed"'
+    write_result 00_prepare collected "설치 및 Tenstorrent 펌웨어 준비 완료 · 원본: $log" "$log"
+}
+
 prepare_tests() {
     local tool
     local -a missing=() required=()

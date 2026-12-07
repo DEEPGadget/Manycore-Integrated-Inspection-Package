@@ -42,6 +42,8 @@ bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 
 `collect`는 설치 없이 한 번 수집할 때 사용하는 진입점이다. `--case-id`, `--sn`, `--os-context`를 받으며 시험이 필요할 때 `--run-tests`를 지정한다. 각 스크립트의 인수는 `--help`로 확인한다.
 
+소프트웨어 신규 출고의 `step prepare`는 S/N이 `DG5`부터 `DG9`까지의 접두사로 시작할 때 Gadgetini를 설치한다. Tenstorrent가 있으면 실행 중인 펌웨어와 SPI 펌웨어를 확인한다. 두 버전이 모두 19.6.0 이상이면 업데이트를 생략한다. 이전 버전은 단일 로컬 보드 및 공식 번들 검증을 거친 뒤 19.6.0으로 업데이트한다. 드라이버 설치에 재부팅이 필요하면 이후 `step prepare` 재실행, `step tests`, 또는 `resume`에서 펌웨어 준비를 이어서 수행한다. 펌웨어 준비에 실패하면 부하 시험을 시작하기 전에 중단하며, 원본은 실행 폴더의 `raw/setup-tt-firmware.log`에 기록된다.
+
 ### GPU·NPU 초기검수
 
 드라이버와 버너를 준비한 뒤 실행한다. NVIDIA, Furiosa RNGD, Tenstorrent를 PCI ID로 자동 감지한다. 기본 실행은 가속기만 3,600초 시험하며 70°C에서 중단한다. 버닝 후 유휴 온도는 기본 60초 동안 기록한다. `--gpus 0,2`는 NVIDIA 번호 선택에 쓰고, RNGD와 Tenstorrent는 전체 칩을 시험한다.

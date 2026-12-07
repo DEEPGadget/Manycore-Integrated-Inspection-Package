@@ -6,22 +6,26 @@ run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 source "$script_dir/tt-python.sh"
 
 die() { printf '%s\n' "$*" >&2; exit 2; }
-apply=0 requested=latest
+apply=0 requested=latest upgrade_if_older=0
 while (( $# )); do
     case "$1" in
         --check) apply=0 ;;
         --apply) apply=1 ;;
+        --upgrade-if-older) apply=1; upgrade_if_older=1 ;;
         --version)
             [[ ${2:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '--version은 예를 들어 19.6.0으로 지정하세요.'
             requested=$2; shift ;;
         -h|--help)
-            printf 'Usage: sudo bash setup/update-tt-firmware.sh [--check|--apply] [--version X.Y.Z]\n'
+            printf 'Usage: sudo bash setup/update-tt-firmware.sh [--check|--apply|--upgrade-if-older] [--version X.Y.Z]\n'
             printf 'Checks or updates one local Tenstorrent board with its official firmware bundle. The default is --check and the latest stable release.\n'
             exit 0 ;;
         *) die "알 수 없는 옵션: $1" ;;
     esac
     shift
 done
+if (( upgrade_if_older )); then
+    [[ $requested != latest ]] || die '--upgrade-if-older에는 목표 --version이 필요합니다.'
+fi
 (( EUID == 0 )) || die '관리자 권한이 필요합니다.'
 command -v fuser >/dev/null || die '장치 사용 여부를 확인할 fuser(psmisc)가 필요합니다.'
 exec {device_lock}> /run/lock/manycore-tenstorrent.lock
@@ -80,6 +84,16 @@ probe_board > "$work/before" || die '업데이트 전 Tenstorrent 보드 확인 
 IFS=$'\t' read -r _ model board_id running spi < <(grep '^BOARD' "$work/before")
 [[ $model =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die '펌웨어 번들의 보드 모델명을 확인할 수 없습니다.'
 printf 'PCIe %s · 모델 %s · 보드 ID %s · 실행 FW %s · SPI FW %s\n' "$bdfs" "$model" "$board_id" "$running" "$spi"
+
+if (( upgrade_if_older )); then
+    [[ $running =~ ^[0-9]+(\.[0-9]+){2,3}$ && $spi =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] ||
+        die '실행 중인 펌웨어와 SPI 펌웨어 버전을 비교할 수 없습니다.'
+    if [[ $(printf '%s\n' "$requested" "$running" | sort -V | head -n 1) == "$requested" &&
+          $(printf '%s\n' "$requested" "$spi" | sort -V | head -n 1) == "$requested" ]]; then
+        printf '실행 FW와 SPI FW가 모두 %s 이상입니다. 업데이트 생략.\n' "$requested"
+        exit 0
+    fi
+fi
 
 release_url=https://api.github.com/repos/tenstorrent/tt-system-firmware/releases
 if [[ $requested == latest ]]; then release_url+=/latest; else release_url+="/tags/v$requested"; fi

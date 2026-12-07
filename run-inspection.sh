@@ -323,6 +323,7 @@ resume() {
     run_started_at=$(jq -er '.started_at' "$manifest")
     trap stop_run INT TERM
     disarm_resume
+    finish_tt_firmware_prepare || { stage awaiting_reboot; return 2; }
     run_workflow
 }
 
