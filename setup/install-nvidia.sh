@@ -410,7 +410,7 @@ installed_nvidia_packages() {
             cuda|cuda-*|nvidia-cuda-toolkit|nvidia-cuda-toolkit-*|nvidia-cuda-dev|nvidia-cuda-doc|nvidia-cuda-gdb|\
             libcublas*|libcudart*|libcufft*|libcufile*|libcurand*|libcusolver*|libcusparse*|\
             libcupti*|libcudacxx*|libcu++*|libnpp*|libnvjpeg*|libnvrtc*|libnvjitlink*|libnvfatbin*|\
-            libnvptxcompiler*|libnvvm*|libcudla*|libcuxxfilt*|gds-tools*|nsight-compute*|nsight-systems*)
+            libnvptxcompiler*|libnvvm*|libcudla*|libcuxxfilt*|libcuobjclient*|gds-tools*|nsight-compute*|nsight-systems*)
                 printf 'cuda\t%s\n' "$package"
                 ;;
         esac
