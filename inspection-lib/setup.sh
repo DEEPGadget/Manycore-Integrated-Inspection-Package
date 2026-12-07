@@ -150,6 +150,15 @@ install_workflow() {
             return 2
         fi
     fi
+    if (( burn_gpu )) && has_accelerator tenstorrent && ! tt_burnin_executable >/dev/null; then
+        if ! run_command_live 3600 "$run_dir/raw/setup-tt-burnin.log" "$run_dir/raw/setup-tt-burnin.stderr" \
+            bash "$script_dir/setup/install-tt-burnin.sh"; then
+            cat "$run_dir/raw/setup-tt-burnin.stderr" >> "$run_dir/raw/setup-tt-burnin.log"
+            write_result 00_prepare error 'TT-Burnin 설치 실패 · 원본: raw/setup-tt-burnin.log' raw/setup-tt-burnin.log
+            stage blocked
+            return 2
+        fi
+    fi
     if (( burn_gpu )) && has_accelerator furiosa-rngd; then
         if ! provision_shared_rngd_burn "$run_dir/raw/setup-rngd-burn.log"; then
             write_result 00_prepare error 'RNGD 버닝 준비 실패 · 원본: raw/setup-rngd-burn.log' raw/setup-rngd-burn.log
@@ -188,8 +197,8 @@ prepare_tests() {
         return 1
     fi
     if [[ $burning == gpu-only ]] || (( burn_phase_only && burn_gpu )); then
-        if ! has_accelerator nvidia; then
-            write_result "${prepare_item:-00_prepare}" error '버닝에 필요한 NVIDIA GPU가 없습니다.'
+        if ! has_accelerator nvidia && { (( burn_phase_only )) || ! has_accelerator tenstorrent; }; then
+            write_result "${prepare_item:-00_prepare}" error '해당 버닝 프로필에 필요한 가속기가 없습니다.'
             return 1
         fi
     fi

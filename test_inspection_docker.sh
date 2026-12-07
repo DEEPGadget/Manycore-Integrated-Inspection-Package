@@ -746,7 +746,16 @@ grep -q 'nvidia-open=580.200.01-1 .*cuda-toolkit-13-0=13.0.3-1' "$VERSION_LOG"
 printf 'Bash workflow passed without Python\n'
 
 mkdir -p "$base/driver-setup" "$base/inspection-lib" "$base/driver-bin"
-cp /work/setup/{setup-inspection,install-tenstorrent,install-furiosa,npu-driver-apt,build-rngd-burn}.sh "$base/driver-setup/"
+cat > "$base/bin/tt-smi" <<'EOF'
+#!/bin/sh
+case "$1" in
+    --version) echo 5.0.1 ;;
+    -ls) echo 'Tenstorrent board 0000:20:00.0' ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x "$base/bin/tt-smi"
+cp /work/setup/{setup-inspection,install-tenstorrent,install-furiosa,npu-driver-apt,tt-python,build-rngd-burn}.sh "$base/driver-setup/"
 cp /work/inspection-lib/{accelerators,execution-log,package-origins,results,rngd-burn,storage,text-log}.sh "$base/inspection-lib/"
 cat > "$base/driver-setup/install-projects.sh" <<'EOF'
 #!/bin/sh
@@ -841,7 +850,16 @@ code=0
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/setup-inspection.sh" --no-reboot || code=$?
 test "$code" -eq 2
 
-printf '#!/bin/sh\necho Tenstorrent board\n' > "$base/bin/tt-smi"
+printf '#!/bin/sh\necho "Tenstorrent board 0000:20:00.0"\n' > "$base/bin/tt-smi"
+cat > "$base/bin/tt-burnin" <<'EOF'
+#!/bin/bash
+printf 'Starting TT-Burnin workload on all boards\n'
+while ! read -r -t 0.2; do
+    printf '│ 0 │ 0.74 / 0.84 │ 73.0 / 170.0 │ 653 / 1000 │ 54.0 / 56.0 │ 41.3 / 75.0 │\n'
+done
+printf 'Stopping TT-Burnin workload on all boards.\n'
+EOF
+chmod +x "$base/bin/tt-burnin"
 cat > "$base/bin/furiosa-smi" <<'EOF'
 #!/bin/sh
 if [ "$*" = 'info --format full' ]; then
@@ -861,6 +879,7 @@ jq -e '.accelerators==["furiosa-rngd","tenstorrent"] and .items["25_burnin"].sta
 grep -q 'Tenstorrent board' "$base/npu/inspection_npu/software/08_gpu.log"
 grep -q 'Furiosa board' "$base/npu/inspection_npu/software/08_gpu.log"
 grep -q 'MOCK-RNGD-SN' "$base/npu/inspection_npu/software/08_gpu.log"
+grep -Fq 'Tenstorrent TT-Burnin' "$base/npu/inspection_npu/software/25_burnin.log"
 
 # Exercise the whole entry point against the real setup orchestrator and NPU installers.
 export PATH="$base/driver-bin:$PATH"

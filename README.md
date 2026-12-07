@@ -51,6 +51,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - 두 유형이 모두 끝나면 `cross-check.json`에 부품 분류와 시리얼별 수량 차이 및 시리얼 미수집 항목을 기록합니다. 검수 판정은 검수자가 내립니다.
 - 체크아웃의 `result/initial/<날짜>/<시각>/`에 초기검수 결과와 `serial.txt`를 저장합니다.
 - 체크아웃의 `logs/`에는 실행 로그, `build/`에는 내려받은 도구와 빌드 결과가 쌓입니다. 별도 위치에 보관하려면 `MANYCORE_STORAGE_ROOT`를 지정합니다.
+- Tenstorrent Wormhole·Blackhole은 공식 APT의 TT-KMD와 TT-SMI로 준비합니다. APT의 TT-SMI 실행이 실패하면 같은 버전의 공식 Python 배포본과 의존성을 공용 가상환경에 설치합니다. 08번 GPU 로그에서 TT-SMI 장치 인식을 확인합니다. SW 버닝은 공식 TT-Burnin으로 전체 Tenstorrent 칩을 시험하며, 25번 요약과 `raw/25_tt_burnin.log`, `burnin-tt/temperatures.tsv`를 남깁니다. 설치를 생략하는 환경에서 실행 파일이 필요하면 `sudo bash setup/install-tt-burnin.sh`로 준비합니다.
 - Furiosa RNGD 설치와 단독 버닝은 공용 소스와 Rust 빌드를 재사용합니다. 새 빌드는 `build/rngd-burn/<리비전>/rngd-tools/`에 저장하고, 빌드와 버닝에 같은 잠금을 사용합니다.
 - NVIDIA 버닝은 `build/projects/gadget-burn/`에서 `make clean` 후 `make`를 실행합니다. 공용 소스와 바이너리는 빌드부터 검수 종료까지 잠금으로 보호하고, 검수별 빌드 로그는 `raw/build-gadget-burn.log`에 남깁니다.
 - `25_burnin.log`는 버닝 요약, `burnin/burn.log`는 줄바꿈을 정리한 GPU 로그입니다. 화면의 제어문자까지 포함한 원본은 `burnin/burn.terminal.log`에 저장합니다.

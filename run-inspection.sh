@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -49,7 +49,7 @@ usage() {
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
-                          gpu-only: GPU, cpu-only: CPU·RAM, off: 버닝 생략
+                          gpu-only: GPU 또는 Tenstorrent, cpu-only: CPU·RAM, off: 버닝 생략
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)

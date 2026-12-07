@@ -18,6 +18,7 @@ idle_linux_temperatures() {
             jc42|spd5118|ee1004) category=DIMM ;;
             mlx5*|mlx4*|mlxsw*|hfi1*) category=InfiniBand ;;
             amdgpu|nouveau) category=GPU ;;
+            tenstorrent*) category=NPU; chip=tenstorrent ;;
             drivetemp) category=Storage ;;
         esac
         for pci in "${!rdma_devices[@]}"; do

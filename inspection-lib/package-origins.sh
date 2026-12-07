@@ -120,7 +120,7 @@ collect_additional_packages() {
             # Tools and runtimes provisioned by the inspection setup.
             if (name ~ /^(bind(-9)?-utils|bind9-dnsutils|build-essential|curl|dkms|dmidecode|ethtool|fio|git|htop|ifupdown-extra|infiniband-diags|ipmitool|jq|lm[-_]sensors|lshw|make|net-tools|nvme-cli|pciutils|sg3-utils|smartmontools|stress(-ng)?|sysstat|tmux|unzip|usbutils)$/) return 1
             if (name ~ /^(gcc(-[0-9]+|-c\+\+|-aarch64-linux-gnu)?|g\+\+(-[0-9]+)?|libclang-dev|python3(\.[0-9]+)?(-(minimal|venv|pip|distutils))?|python3-netifaces)$/) return 1
-            if (name ~ /^(docker($|-)|containerd(\.io)?$|pigz$|cuda($|-)|libnccl|libnvidia-|nvidia-(container|driver|open|dkms|kernel|compute-utils|utils|modprobe|persistenced|prime|settings)(-|$)|kmod-nvidia-|storcli(64)?$|tenstorrent-|tt-smi$|furiosa-)/) return 1
+            if (name ~ /^(docker($|-)|containerd(\.io)?$|pigz$|cuda($|-)|libnccl|libnvidia-|nvidia-(container|driver|open|dkms|kernel|compute-utils|utils|modprobe|persistenced|prime|settings)(-|$)|kmod-nvidia-|storcli(64)?$|tenstorrent-|tt-smi$|tt-burnin$|furiosa-)/) return 1
             return 0
         }
         FILENAME==ARGV[1] || FILENAME==ARGV[2] {excluded[$1 SUBSEP $2]=1; next}

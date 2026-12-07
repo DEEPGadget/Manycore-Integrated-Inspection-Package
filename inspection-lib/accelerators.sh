@@ -35,13 +35,40 @@ show_nvidia_with_serials() {
     printf 'NVIDIA GPU 시리얼 번호를 읽을 수 없습니다.\n'
 }
 
+tt_smi_cache() {
+    printf '%s/tt-smi\n' "$manycore_build_dir"
+}
+
+tt_smi_executable() {
+    local cache
+    if [[ -n ${manycore_build_dir:-} ]]; then
+        cache=$(tt_smi_cache)
+        if [[ -f $cache/.ready && -x $cache/venv/bin/tt-smi ]]; then
+            printf '%s\n' "$cache/venv/bin/tt-smi"
+            return
+        fi
+    fi
+    command -v tt-smi
+}
+
+tenstorrent_inventory() {
+    local boards executable
+    executable=$(tt_smi_executable) || return
+    boards=$(COLUMNS=160 "$executable" -ls) || return
+    printf '%s\n' "$boards"
+    if ! grep -Eqi '([[:xdigit:]]{4,8}:)?[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]|Detected (Chips|Boards):[[:space:]]*[1-9]|│[[:space:]]*[0-9]+[[:space:]]*│.*(Wormhole|Blackhole)' <<< "$boards"; then
+        printf 'TT-SMI에서 Tenstorrent 보드를 확인할 수 없습니다.\n' >&2
+        return 1
+    fi
+}
+
 show_accelerators() {
     local vendor rc=0
     for vendor in "$@"; do
         if (( $# > 1 )) || [[ $vendor != nvidia ]]; then printf '\n[%s]\n' "$vendor"; fi
         case "$vendor" in
             nvidia) show_nvidia_with_serials || rc=1 ;;
-            tenstorrent) tt-smi -ls || rc=1 ;;
+            tenstorrent) tenstorrent_inventory || rc=1 ;;
             furiosa-rngd) furiosa-smi info --format full || rc=1 ;;
             furiosa-warboy) furiosactl info || rc=1 ;;
             unsupported:*) printf 'Unsupported PCI ID: %s\n' "${vendor#*:}"; rc=1 ;;

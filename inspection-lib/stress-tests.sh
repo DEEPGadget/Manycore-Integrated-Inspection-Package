@@ -437,7 +437,13 @@ run_stress_tests() {
     fi
     if (( burn_gpu && ! thermal_abort && ! burn_phase_only )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
         record_rngd_burn "$primary_burn"
-    elif (( ! primary_burn )); then
+        primary_burn=1
+    fi
+    if (( burn_gpu && ! thermal_abort && ! burn_phase_only )) && has_accelerator tenstorrent; then
+        record_tt_burnin "$primary_burn"
+        primary_burn=1
+    fi
+    if (( ! primary_burn )); then
         write_result 25_burnin not_collected "실행 가능한 부하 대상 없음 · $burning"
     fi
     record_idle_cooldown
