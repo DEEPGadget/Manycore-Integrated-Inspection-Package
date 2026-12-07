@@ -68,13 +68,13 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 
 ## Ubuntu 커널 관리
 
-`manage-kernels.sh`는 저장소 루트에서 실행합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다.
+`setup/manage-kernels.sh`는 저장소 루트에서 실행합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다.
 
 ~~~bash
-bash manage-kernels.sh list
-sudo bash manage-kernels.sh install 6.8.0-100-generic
-sudo bash manage-kernels.sh boot 6.8.0-100-generic
-sudo bash manage-kernels.sh cleanup --dry-run
+bash setup/manage-kernels.sh list
+sudo bash setup/manage-kernels.sh install 6.8.0-100-generic
+sudo bash setup/manage-kernels.sh boot 6.8.0-100-generic
+sudo bash setup/manage-kernels.sh cleanup --dry-run
 ~~~
 
 

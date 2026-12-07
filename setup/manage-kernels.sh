@@ -10,12 +10,12 @@ die() { printf '%s\n' "$*" >&2; exit 2; }
 usage() {
     cat <<'EOF'
 Ubuntu 커널 관리
-  bash manage-kernels.sh                      대화형 메뉴
-  bash manage-kernels.sh list                 설치된 커널 표시
-  sudo bash manage-kernels.sh install VERSION    저장소에서 지정 버전 설치
-  sudo bash manage-kernels.sh boot VERSION       다음 부팅에만 사용할 커널 선택
-  sudo bash manage-kernels.sh remove VERSION [--dry-run|--yes]
-  sudo bash manage-kernels.sh cleanup [--dry-run|--yes]
+  bash setup/manage-kernels.sh                      대화형 메뉴
+  bash setup/manage-kernels.sh list                 설치된 커널 표시
+  sudo bash setup/manage-kernels.sh install VERSION    저장소에서 지정 버전 설치
+  sudo bash setup/manage-kernels.sh boot VERSION       다음 부팅에만 사용할 커널 선택
+  sudo bash setup/manage-kernels.sh remove VERSION [--dry-run|--yes]
+  sudo bash setup/manage-kernels.sh cleanup [--dry-run|--yes]
 
 VERSION은 6.8.0-100-generic처럼 uname -r 형식으로 지정합니다.
 일괄 정리는 실행 중인 커널만 보관합니다.
