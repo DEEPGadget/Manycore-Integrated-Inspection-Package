@@ -93,8 +93,27 @@ collect_var_log_archive() {
     fi
 }
 
+collect_event_attachment() {
+    local work=$1 bundle_raw=$2 id=$3 name=$4 empty_message=$5
+    local path="attachments/$4" errors="$work/$4.stderr"
+    shift 5
+    if run_command 30 "$work/$name" "$errors" "$@" &&
+        mv -fT -- "$work/$name" "$run_dir/$path" 2>> "$errors"; then
+        if [[ -s $run_dir/$path ]]; then
+            write_result "$id" collected '' "$path" "$run_dir/$path"
+        else
+            write_result "$id" collected "$empty_message" "$path"
+        fi
+    else
+        printf '[%s] %s\n' "$id" "$*" >> "$bundle_raw"
+        cat "$errors" >> "$bundle_raw"
+        write_result "$id" error '전체 로그를 수집하지 못했습니다. 진단 원본을 확인하세요.' raw/32_log_bundle.log
+        return 1
+    fi
+}
+
 collect_log_bundle() {
-    local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size nvidia=0
+    local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size
     local status=collected summary= attachments='[]' grabber_failure= inventory_ready=0
     local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz)
     mkdir -p -- "$run_dir/attachments"
@@ -127,27 +146,30 @@ collect_log_bundle() {
         status=error
         summary+=$'\n/var/log 수집 오류 또는 경고 · 원본 확인'
     fi
-    if has_accelerator nvidia; then nvidia=1; fi
-    if collect_inspection_diagnostics "$work" "$nvidia" 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
-        summary+=$'\n커널 진단 로그 수집 완료'
+    if collect_event_attachment "$work" "$run_dir/$raw" 30_dmesg dmesg.log '커널 로그 없음' dmesg --color=never -T; then
+        files+=(attachments/dmesg.log)
     else
         status=error
-        summary+=$'\n커널 또는 NVIDIA 진단 수집 오류 · 원본 확인'
+        summary+=$'\n커널 로그 수집 오류 · 원본 확인'
     fi
-    if run_command 30 "$work/ipmi-sel.log" "$work/ipmi-sel.stderr" ipmitool sel elist; then
-        summary+=$'\nIPMI SEL 원본 수집 완료'
+    if collect_event_attachment "$work" "$run_dir/$raw" 31_sel ipmi-sel.log 'IPMI SEL 이벤트 없음' ipmitool sel elist; then
+        files+=(attachments/ipmi-sel.log)
     else
         status=error
         summary+=$'\nIPMI SEL 원본 수집 오류 · 원본 확인'
-        cat "$work/ipmi-sel.stderr" >> "$run_dir/$raw"
-        rm -f -- "$work/ipmi-sel.log"
+    fi
+    if has_accelerator nvidia; then
+        if ! collect_inspection_diagnostics "$work" 1 0 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
+            status=error
+            summary+=$'\nNVIDIA 진단 수집 오류 · 원본 확인'
+        fi
     fi
     if [[ -f $work/nvidia-bug-report.log ]] &&
         ! gzip -f -- "$work/nvidia-bug-report.log" 2>> "$run_dir/$raw"; then
         status=error
         summary+=$'\nNVIDIA 버그 리포트 압축 오류 · 원본 확인'
     fi
-    for name in dmesg.log nvidia-bug-report.log.gz nvidia-bug-report.log ipmi-sel.log; do
+    for name in nvidia-bug-report.log.gz nvidia-bug-report.log; do
         [[ -f $work/$name ]] || continue
         if mv -fT -- "$work/$name" "$run_dir/attachments/$name" 2>> "$run_dir/$raw"; then
             files+=("attachments/$name")
@@ -170,7 +192,7 @@ collect_log_bundle() {
             '. + [{path:$path, filename:$name, media_type:$type, size_bytes:$size}]' <<< "$attachments")
     done
     # Delete only this run's temporary collection files, including invalid archives.
-    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,os-package-keys,var-log.stdout,var-log.stderr,var-log.tar.gz,grabber-setup.stdout,grabber-setup.stderr,dmesg.log,nvidia-bug-report.log.gz,nvidia-bug-report.log,ipmi-sel.log,ipmi-sel.stderr}
+    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,os-package-keys,var-log.stdout,var-log.stderr,var-log.tar.gz,grabber-setup.stdout,grabber-setup.stderr,dmesg.log,dmesg.log.stderr,nvidia-bug-report.log.gz,nvidia-bug-report.log,ipmi-sel.log,ipmi-sel.log.stderr}
     rmdir -- "$work" 2>/dev/null || :
     printf '\n%s\n' "$summary" >&2
     write_result "$id" "$status" "$summary" "$raw" '' "$attachments"

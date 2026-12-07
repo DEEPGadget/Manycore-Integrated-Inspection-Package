@@ -388,30 +388,6 @@ collect_baseline() {
         write_result 24_persistence not_collected 'NVIDIA GPU 미장착'
     fi
 }
-event_view() {
-    local baseline_lines current_lines
-    if [[ $baseline_ok == 1 ]]; then
-        baseline_lines=$(wc -l < "$baseline_path")
-        if head -n "$baseline_lines" "$run_dir/.stdout" | cmp -s "$baseline_path" -; then
-            current_lines=$(wc -l < "$run_dir/.stdout")
-            if (( current_lines == baseline_lines )); then
-                printf '시험 전 기준점 이후 신규 이벤트 없음\n'
-            else
-                printf '신규 이벤트 %s줄 · 최근 최대 12줄\n' "$((current_lines-baseline_lines))"
-                tail -n "+$((baseline_lines+1))" | tail -n 12
-            fi
-            return
-        fi
-    fi
-    printf '기준점 비교 불가 · 전체 원본 확인\n'
-    tail -n 12
-}
-capture_events() {
-    local id=$1 baseline_path=$2 baseline_ok=$3
-    shift 3
-    capture "$id" event_view 30 "$@"
-}
-
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
     run_step_entry "${BASH_SOURCE[0]}" baseline "$@"

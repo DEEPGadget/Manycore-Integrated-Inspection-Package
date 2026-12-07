@@ -114,16 +114,18 @@ record_initial_serials() {
 }
 
 collect_inspection_diagnostics() (
-    local destination=$1 nvidia=$2 report= report_rc=0 status=0
+    local destination=$1 nvidia=$2 include_dmesg=${3:-1} report= report_rc=0 status=0
     stage=$(mktemp -d -- "$destination/.diagnostics.XXXXXXXX") || return 2
     trap 'rm -rf -- "$stage"' EXIT
 
-    printf '커널 로그 수집 · dmesg -T\n' >&2
-    if dmesg -T > "$stage/dmesg.log"; then
-        if ! own_manycore_artifact "$stage/dmesg.log" ||
-            ! mv -fT -- "$stage/dmesg.log" "$destination/dmesg.log"; then status=2; fi
-    else
-        status=2
+    if (( include_dmesg )); then
+        printf '커널 로그 수집 · dmesg -T\n' >&2
+        if dmesg -T > "$stage/dmesg.log"; then
+            if ! own_manycore_artifact "$stage/dmesg.log" ||
+                ! mv -fT -- "$stage/dmesg.log" "$destination/dmesg.log"; then status=2; fi
+        else
+            status=2
+        fi
     fi
     if (( ! nvidia )); then
         printf '진단 파일 경로 %s\n' "$destination" >&2

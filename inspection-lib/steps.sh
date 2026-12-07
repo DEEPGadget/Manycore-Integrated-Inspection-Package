@@ -9,28 +9,16 @@ run_step_entry() {
 }
 
 collect_hardware_step() {
-    local dmesg_ok=true sel_ok=true
     stage baseline
     collect_baseline
     capture_inspection_data_hardware
-    run_command 30 "$run_dir/raw/dmesg-before.log" "$run_dir/raw/dmesg-before.stderr" \
-        dmesg --color=never || dmesg_ok=false
-    run_command 30 "$run_dir/raw/sel-before.log" "$run_dir/raw/sel-before.stderr" \
-        ipmitool sel elist || sel_ok=false
-    update_manifest --argjson dmesg "$dmesg_ok" --argjson sel "$sel_ok" \
-        '.log_baseline = {dmesg:$dmesg, sel:$sel}'
 }
 
 collect_final_logs_step() {
-    local dmesg_ok sel_ok
     local accelerators=${accelerators:-}
     if [[ -z $accelerators ]]; then accelerators=$(detect_accelerators) || accelerators=; fi
-    dmesg_ok=$(jq -r 'if .log_baseline.dmesg then 1 else 0 end' "$manifest")
-    sel_ok=$(jq -r 'if .log_baseline.sel then 1 else 0 end' "$manifest")
     stage final_logs
     raid 29_raid_events /call show events
-    capture_events 30_dmesg "$run_dir/raw/dmesg-before.log" "$dmesg_ok" dmesg --color=never
-    capture_events 31_sel "$run_dir/raw/sel-before.log" "$sel_ok" ipmitool sel elist
     collect_log_bundle
 }
 

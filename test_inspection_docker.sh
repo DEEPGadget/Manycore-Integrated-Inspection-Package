@@ -186,7 +186,10 @@ cat > "$base/bin/stress" <<'EOF'
 #!/bin/sh
 if [ -n "${MOCK_RAM_TRACE:-}" ]; then printf '%s\n' "$*" >> "$MOCK_RAM_TRACE"; fi
 EOF
-cp "$base/bin/fake-ok" "$base/bin/dmesg"
+cat > "$base/bin/dmesg" <<'EOF'
+#!/bin/sh
+printf 'kernel event %02d\n' $(seq 1 20)
+EOF
 cat > "$base/bin/nvidia-bug-report.sh" <<'EOF'
 #!/bin/sh
 printf 'fixture NVIDIA report\n' | gzip > nvidia-bug-report.log.gz
@@ -427,7 +430,7 @@ test "$attachment" = attachments/log-grabber.tar.gz
 test "$(tar -tzf "$run_dir/$attachment")" = system.log
 grep -q 'archive ready' "$run_dir/raw/32_log_bundle.log"
 jq -e '.items["32_log_bundle"].attachments | map(.filename) ==
-    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","nvidia-bug-report.log.gz","ipmi-sel.log"]' "$manifest"
+    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","ipmi-sel.log","nvidia-bug-report.log.gz"]' "$manifest"
 gzip -t "$run_dir/attachments/nvidia-bug-report.log.gz"
 test -f "$run_dir/attachments/dmesg.log"
 test -f "$run_dir/attachments/ipmi-sel.log"
@@ -471,7 +474,13 @@ test ! -e "$run_dir/burnin/disk.json"
 test "$(grep -cF 'Avg bus bandwidth : 41' "$run_dir/28_nccl.log")" -eq 2
 grep -Fq '실제 통신 경로: SHM (1)' "$run_dir/28_nccl.log"
 grep -Fq '실제 통신 경로: P2P/CUMEM (1)' "$run_dir/28_nccl.log"
-grep -q '신규 이벤트 없음' "$run_dir/30_dmesg.log"
+for event in 'kernel event 01' 'kernel event 20'; do
+    grep -Fxq "$event" "$run_dir/30_dmesg.log"
+    grep -Fxq "$event" "$run_dir/attachments/dmesg.log"
+done
+grep -Fxq 'IPMI SEL 이벤트 없음' "$run_dir/31_sel.log"
+test ! -e "$run_dir/raw/dmesg-before.log"
+test ! -e "$run_dir/raw/sel-before.log"
 grep -Fq '2.29.7-1+cuda13.0' "$run_dir/raw/setup-nccl.log"
 nccl_path=$(saved_option "$run_dir/.resume.json" --nccl)
 [[ $nccl_path == "$MANYCORE_STORAGE_ROOT/build/nccl-tests/cuda-13.0/"* && -x $nccl_path ]]
