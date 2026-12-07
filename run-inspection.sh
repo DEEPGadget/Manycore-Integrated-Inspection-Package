@@ -21,7 +21,7 @@ usage() {
 
 모드
   start        설치 후 검수 시작. 재부팅이 필요하면 같은 명령으로 재개 (기본 모드)
-  initial      NVIDIA 초기검수. 옵션은 initial --help 참조
+  initial      NVIDIA, Furiosa RNGD, Tenstorrent 초기검수. 옵션은 initial --help 참조
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
   status       결과 상태 조회. --follow로 상태 변경을 계속 표시

@@ -435,11 +435,11 @@ run_stress_tests() {
         primary_burn=1
         clean_scratch
     fi
-    if (( burn_gpu && ! thermal_abort && ! burn_phase_only )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
+    if (( burn_gpu && ! thermal_abort )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
         record_rngd_burn "$primary_burn"
         primary_burn=1
     fi
-    if (( burn_gpu && ! thermal_abort && ! burn_phase_only )) && has_accelerator tenstorrent; then
+    if (( burn_gpu && ! thermal_abort )) && has_accelerator tenstorrent; then
         record_tt_burnin "$primary_burn"
         primary_burn=1
     fi

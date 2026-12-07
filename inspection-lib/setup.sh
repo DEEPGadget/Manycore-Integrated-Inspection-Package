@@ -196,8 +196,8 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error '지원되는 가속기를 확인할 수 없습니다. PCI ID와 장착 상태를 확인하세요.'
         return 1
     fi
-    if [[ $burning == gpu-only ]] || (( burn_phase_only && burn_gpu )); then
-        if ! has_accelerator nvidia && { (( burn_phase_only )) || ! has_accelerator tenstorrent; }; then
+    if [[ $burning == gpu-only ]]; then
+        if ! has_accelerator nvidia && ! has_accelerator tenstorrent && ! has_accelerator furiosa-rngd; then
             write_result "${prepare_item:-00_prepare}" error '해당 버닝 프로필에 필요한 가속기가 없습니다.'
             return 1
         fi
@@ -212,7 +212,7 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
         return 1
     fi
-    if (( burn_gpu && ! burn_phase_only )) && has_accelerator furiosa-rngd; then
+    if (( burn_gpu )) && has_accelerator furiosa-rngd; then
         local cached_rngd
         if [[ -d $manycore_build_dir ]] && ! lock_rngd_build; then
             write_result "${prepare_item:-00_prepare}" error '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.'

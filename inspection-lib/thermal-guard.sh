@@ -39,7 +39,7 @@ thermal_load_running() {
 thermal_watch() {
     local work=$1 sensor=$2 limit=$3 sample trigger name value message previous= next=$SECONDS interval=5
     shift 3
-    if [[ $sensor == GPU ]] && (( limit < 75 )); then interval=1; fi
+    if [[ $sensor == GPU || $sensor == RNGD ]] && (( limit < 75 )); then interval=1; fi
     while [[ ! -e $work/thermal-stop.log ]] && thermal_load_running "$@"; do
         if (( SECONDS < next )); then sleep 1; continue; fi
         next=$((SECONDS+interval))
@@ -84,6 +84,7 @@ start_thermal_guard() {
     local -a entries=(CPU:105 DIMM:70)
     shift 2
     if [[ $accelerator == GPU ]]; then accelerator_limit=${gpu_temp_limit:-75}; fi
+    if [[ $accelerator == RNGD && ${burn_phase_only:-0} == 1 ]]; then accelerator_limit=70; fi
     if [[ ! -f $work/dimm-temperatures.tsv ]]; then
         printf 'measured_at\tphase\tsensor\ttemperature_c\n' > "$work/dimm-temperatures.tsv"
     fi
