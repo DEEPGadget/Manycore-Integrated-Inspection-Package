@@ -27,10 +27,11 @@ run_with_execution_log() {
     fi
     printf '[%s] START %s\n' "$(date --iso-8601=seconds)" "$base" | as_manycore_operator tee -a -- "$log_file" >/dev/null
     printf '실행 로그 파일 %s\n' "$log_file" >&2
-    exec {out_fd}> >(as_manycore_operator tee --output-error=warn-nopipe -a -- "$log_file")
+    exec {out_fd}> >(trap '' INT; as_manycore_operator tee --output-error=warn-nopipe -a -- "$log_file")
     out_pid=$!
-    exec {err_fd}> >(as_manycore_operator tee --output-error=warn-nopipe -a -- "$log_file" >&2)
+    exec {err_fd}> >(trap '' INT; as_manycore_operator tee --output-error=warn-nopipe -a -- "$log_file" >&2)
     err_pid=$!
+    trap ':' INT
     MANYCORE_LOGGED_SCRIPT="$script" bash "$script" "$@" >&"$out_fd" 2>&"$err_fd" || rc=$?
     exec {out_fd}>&- {err_fd}>&-
     wait "$err_pid" || :

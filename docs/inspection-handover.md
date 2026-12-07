@@ -26,6 +26,8 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 
 올바른 NVIDIA 드라이버·CUDA와 빌드가 이미 준비된 장비는 `start`에 `--skip-install`을 사용할 수 있다. 설치 조건이 동일하면 기존 준비 상태를 재사용한다. NVIDIA 버전을 지정할 때 통합 명령은 `--driver`, `--cuda`를 사용한다. 단독 [NVIDIA 설치 스크립트](../setup/install-nvidia.sh)는 `--driver-version`, `--cuda-version`을 받는다.
 
+버닝 중 `Ctrl-C`를 누르면 실행 중인 부하를 종료하고 원본 로그를 보존한다. 이후 유휴 온도 수집과 실행 조건을 충족하는 NCCL 및 최종 로그 수집을 계속한다. `manifest.json`에서 `.items["25_burnin"].cancelled`로 수동 취소를 확인할 수 있다.
+
 ### 재부팅과 단계별 명령
 
 `EXIT 3` 또는 `awaiting_reboot`가 표시되면 설치가 끝났고 재부팅을 기다리는 상태다. 준비 로그에 모듈 변경이나 GRUB 미반영 같은 사유가 기록된다. 관리자가 재부팅한 후 같은 `start` 명령을 다시 실행하면 해당 실행 폴더에서 이어서 진행한다. 경로를 지정해 재개하려면 `sudo bash run-inspection.sh resume <manifest.json 경로>`를 사용한다.

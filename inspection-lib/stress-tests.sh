@@ -175,6 +175,25 @@ gadget_performance() {
         }' "$csv"
 }
 
+cancel_burn() {
+    if (( burn_cancelled )); then return 0; fi
+    burn_cancelled=1
+    printf '\nCtrl-C · 버닝을 취소하고 남은 검수를 진행합니다.\n' >&2
+    if (( ${#active[@]} )); then kill -TERM "${active[@]}" 2>/dev/null || :; fi
+}
+
+wait_for_burn_process() {
+    local pid=$1 was_cancelled=$burn_cancelled rc=0
+    # A signal can arrive between starting a worker and registering its PID.
+    if (( was_cancelled )); then kill -TERM "$pid" 2>/dev/null || :; fi
+    wait "$pid" || rc=$?
+    if (( ! was_cancelled && burn_cancelled && rc > 128 )); then
+        rc=0
+        wait "$pid" || rc=$?
+    fi
+    return "$rc"
+}
+
 run_burnin() {
     local nvidia=$1 work="$run_dir/burnin" burn_pid= cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
     local burn_output_fd burn_output_pid
@@ -250,6 +269,7 @@ run_burnin() {
     if (( nvidia )); then
         # Keep timeout as the tracked workload PID and drain the log before reading it.
         exec {burn_output_fd}> >(
+            trap '' INT
             tee --output-error=warn -- "$work/burn.terminal.log" >(cat >&2) |
                 format_report_log > "$work/burn.log"
         )
@@ -289,18 +309,20 @@ run_burnin() {
     delay=$((burn_seconds / 3))
     (( delay < 1 )) && delay=1
     (( delay > 20 )) && delay=20
-    sleep "$delay"
+    if (( ! burn_cancelled )); then sleep "$delay" || :; fi
     if [[ -n $burn_pid ]]; then
-        if kill -0 "$burn_pid" 2>/dev/null; then pcie 'Burn-In 실행 중'; fi
-        wait "$burn_pid" || burn_rc=$?
+        if (( ! burn_cancelled )) && kill -0 "$burn_pid" 2>/dev/null; then
+            pcie 'Burn-In 실행 중' || (( burn_cancelled ))
+        fi
+        wait_for_burn_process "$burn_pid" || burn_rc=$?
         if ! wait "$burn_output_pid"; then
             status=error
             extra+=$'\n버닝 화면 원본 로그 저장 오류'
         fi
     fi
-    if [[ -n $cpu_pid ]]; then wait "$cpu_pid" || cpu_rc=$?; fi
-    if [[ -n $mem_pid ]]; then wait "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
-    if [[ -n $disk_pid ]]; then wait "$disk_pid" || disk_rc=$?; fi
+    if [[ -n $cpu_pid ]]; then wait_for_burn_process "$cpu_pid" || cpu_rc=$?; fi
+    if [[ -n $mem_pid ]]; then wait_for_burn_process "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
+    if [[ -n $disk_pid ]]; then wait_for_burn_process "$disk_pid" || disk_rc=$?; fi
     finished=$(timestamp)
     if finish_thermal_guard "$work" "$finished"; then
         thermal_abort=1
@@ -337,7 +359,7 @@ run_burnin() {
             extra+=$'\n과열로 부하를 종료했습니다. 온도 기록 저장 실패.'
         fi
     fi
-    if (( burn_rc == 0 || thermal_abort )) || [[ -s $work/gadget-burn.csv ]]; then burn_ran=1; fi
+    if (( burn_rc == 0 || thermal_abort || burn_cancelled )) || [[ -s $work/gadget-burn.csv ]]; then burn_ran=1; fi
     if [[ -s $work/thermal-monitor.log ]]; then raw_files+=("$work/thermal-monitor.log"); fi
     if [[ -n $disk_pid ]]; then
         disk_result=$disk_rc
@@ -411,11 +433,11 @@ record_idle_cooldown() {
     files_json=$(jq -cn --args '$ARGS.positional' -- "${files[@]}")
     update_manifest --arg status "$status" --argjson files "$files_json" '
         .items["25_burnin"].idle_cooldown = {status:$status, log:"idle-temperatures.log", files:$files}
-        | if $status == "error" then .items["25_burnin"].status = "error" else . end'
+        | if $status == "error" and (.items["25_burnin"].cancelled != true) then .items["25_burnin"].status = "error" else . end'
 }
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0
+    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0
     local -a mem=()
     if (( ! nvme_burn )); then
         if [[ $burning == full ]]; then
@@ -430,21 +452,27 @@ run_stress_tests() {
         write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
     fi
     if (( burn_gpu )) && has_accelerator nvidia; then nvidia=1; fi
+    trap cancel_burn INT
     if (( nvidia || burn_cpu || nvme_burn )); then
         run_burnin "$nvidia"
         primary_burn=1
         clean_scratch
     fi
-    if (( burn_gpu && ! thermal_abort )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
+    if (( burn_gpu && ! thermal_abort && ! burn_cancelled )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
         record_rngd_burn "$primary_burn"
         primary_burn=1
     fi
-    if (( burn_gpu && ! thermal_abort )) && has_accelerator tenstorrent; then
+    if (( burn_gpu && ! thermal_abort && ! burn_cancelled )) && has_accelerator tenstorrent; then
         record_tt_burnin "$primary_burn"
         primary_burn=1
     fi
     if (( ! primary_burn )); then
         write_result 25_burnin not_collected "실행 가능한 부하 대상 없음 · $burning"
+    fi
+    trap stop_run INT
+    if (( burn_cancelled )); then
+        printf '\nCtrl-C로 버닝 취소 · 중단 시점까지의 원본 로그 보존\n' >> "$run_dir/25_burnin.log"
+        update_manifest '.items["25_burnin"] += {status:"not_collected",cancelled:true}'
     fi
     record_idle_cooldown
     if [[ $inspection_type == hardware ]]; then

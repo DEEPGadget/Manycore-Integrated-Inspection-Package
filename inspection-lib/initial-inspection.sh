@@ -227,9 +227,11 @@ run_initial_inspection() {
         printf '버닝 생략 · 진단 로그만 수집\n' >&2
         burn_status=생략
     else
+        trap ':' INT
         MANYCORE_INITIAL_BURN=1 bash "$script_dir/inspection-lib/stress-tests.sh" --burning "$profile" --gpu-temp-limit 70 \
             --gpus "$selected_gpus" --burn-seconds "$seconds" --idle-seconds "$idle_seconds" --sn "$initial_result_key" \
             --output "$initial_result_dir" || burn_rc=$?
+        trap - INT
         burn_status=$burn_rc
     fi
     exec {diagnostics_lock}< "$initial_result_dir" || return 2

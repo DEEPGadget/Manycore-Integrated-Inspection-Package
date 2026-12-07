@@ -141,7 +141,7 @@ run_independent_step() {
                     if (( ! burn_phase_only )); then save_options; fi
                     stage tests
                     run_stress_tests
-                    if (( burn_phase_only )) && ! jq -e '.items["25_burnin"].status=="collected"' "$manifest" >/dev/null; then
+                    if (( burn_phase_only )) && ! jq -e '.items["25_burnin"] | .status=="collected" or .cancelled==true' "$manifest" >/dev/null; then
                         rc=2
                     fi
                 else

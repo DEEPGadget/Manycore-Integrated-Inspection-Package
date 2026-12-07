@@ -135,7 +135,7 @@ record_tt_burnin() {
         pid=$!
         index=${#active[@]}
         active+=("$pid")
-        wait "$pid" || rc=$?
+        wait_for_burn_process "$pid" || rc=$?
         unset "active[$index]"
         if [[ -s $work/thermal-stop.log ]]; then
             thermal_abort=1

@@ -164,6 +164,7 @@ write_result() {
     update_manifest --arg id "$id" --arg status "$status" --arg stamp "$stamp" --arg raw "$raw" \
         --arg title "${titles[$id]}" --argjson attachments "$attachments" \
         '.items[$id].title //= $title
+        | del(.items[$id].cancelled)
         | .items[$id] += {status:$status, log:($id+".log"),
           raw:(if $raw == "" then null else $raw end), collected_at:$stamp}
         | if $attachments == null then . else .items[$id].attachments = $attachments end'

@@ -49,7 +49,7 @@ start_rngd_load() {
         }
         export -f furiosa-smi normalize_rngd_info
         # Exec it in this child so the PID tracked by the guard is the timeout process.
-        LC_ALL=C exec timeout --signal=TERM "$((seconds+120))" bash "$script" "$chips" "$seconds"
+        LC_ALL=C exec timeout -k 5 --signal=TERM "$((seconds+120))" bash "$script" "$chips" "$seconds"
     ) &
     rngd_load_pid=$!
 }
@@ -106,7 +106,7 @@ record_rngd_burn() {
         tail -q --pid="$pid" -n +1 -f -- "$work/burn.log" "$work/burn.stderr" >&2 &
         viewer=$!
         start_thermal_guard "$work" RNGD "$pid"
-        wait "$pid" || status=error
+        wait_for_burn_process "$pid" || status=error
         wait "$viewer" || :
         if finish_thermal_guard "$work" "$(timestamp)"; then
             thermal_abort=1
