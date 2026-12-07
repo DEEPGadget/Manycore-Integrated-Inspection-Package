@@ -7,7 +7,9 @@ export LC_ALL=C
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf 'Usage: sudo bash install-nvidia.sh [--non-interactive] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
+    printf '       sudo bash install-nvidia.sh [--non-interactive] [--driver-version VERSION] [--cuda-version VERSION]\n'
     printf '       sudo bash install-nvidia.sh --uninstall\n'
+    printf 'Example: --driver-version 580 --cuda-version 13.0 selects the newest versions in those series.\n'
     printf 'Run without arguments in a terminal to install or remove the NVIDIA driver and CUDA Toolkit.\n'
     printf 'Use --non-interactive to install without menus or package configuration prompts.\n'
     printf 'Supported: Ubuntu 22.04/24.04/26.04, Linux Mint 21.x, Rocky Linux 9 and RHEL 9 (x86_64).\n'
@@ -18,13 +20,50 @@ usage() {
     printf 'Exact versions: 580.196.07-open 13.0.3. Use -dkms for the proprietary driver on Rocky/RHEL.\n'
     printf 'Ubuntu Canonical driver examples: 580-server-open 13.0, 535-server 12.8.\n'
 }
-non_interactive=0
-if [[ ${1:-} == --non-interactive ]]; then
-    non_interactive=1
-    shift
-fi
-if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
-(( $# <= 2 )) || { usage >&2; exit 2; }
+parse_cli() {
+    local option
+    local -a positional=()
+    non_interactive=0 uninstall=0 requested_driver= requested_cuda= show_install_menu=0
+    while (( $# )); do
+        case "$1" in
+            -h|--help) usage; exit 0 ;;
+            --non-interactive) non_interactive=1 ;;
+            --uninstall) uninstall=1 ;;
+            --driver-version|--cuda-version)
+                option=$1
+                [[ -n ${2:-} && $2 != -* ]] || die "$option requires a version."
+                if [[ $option == --driver-version ]]; then
+                    [[ -z $requested_driver ]] || die "$option was supplied more than once."
+                    requested_driver=$2
+                else
+                    [[ -z $requested_cuda ]] || die "$option was supplied more than once."
+                    requested_cuda=$2
+                fi
+                shift
+                ;;
+            -*) die "Unknown option: $1" ;;
+            *) positional+=("$1") ;;
+        esac
+        shift
+    done
+    (( ${#positional[@]}<=2 )) || die 'Expected at most a driver version and a CUDA version.'
+    if (( ${#positional[@]} )); then
+        [[ -z $requested_driver && -z $requested_cuda ]] ||
+            die 'Use either positional versions or the version options.'
+        requested_driver=${positional[0]}
+        requested_cuda=${positional[1]:-}
+    fi
+    if (( uninstall )); then
+        (( ! non_interactive )) || die '--non-interactive applies only to installation.'
+        [[ -z $requested_driver && -z $requested_cuda ]] || die 'Use --uninstall without version arguments.'
+    elif (( ! non_interactive )) && [[ -z $requested_driver && -z $requested_cuda ]]; then
+        show_install_menu=1
+    fi
+    requested_driver=${requested_driver:-latest}
+    requested_cuda=${requested_cuda:-latest}
+}
+
+parse_cli "$@"
 (( EUID == 0 )) || die 'Run with sudo.'
 . /etc/os-release
 [[ $(uname -m) == x86_64 ]] || die 'Requires x86_64.'
@@ -142,7 +181,7 @@ refresh_ubuntu_repositories() {
 
 resolve_automatic_versions() {
     local available
-    if [[ $requested_driver != latest && $requested_cuda != latest ]]; then return 0; fi
+    if [[ $requested_driver != latest && $requested_cuda != latest && ! $requested_cuda =~ ^[0-9]+\.[0-9]+$ ]]; then return 0; fi
     if [[ $installer == install_ubuntu ]]; then refresh_ubuntu_repositories; fi
     if [[ $requested_driver == latest ]]; then
         available=$(available_driver_versions open 1 | sort -Vru) ||
@@ -157,6 +196,11 @@ resolve_automatic_versions() {
         available=$(cuda_version_candidates) || die 'Could not query CUDA Toolkit versions.'
         [[ -n $available ]] || die 'No CUDA Toolkit versions are available in the configured repositories.'
         requested_cuda=${available%%$'\n'*}
+    elif [[ $requested_cuda =~ ^[0-9]+\.[0-9]+$ ]]; then
+        available=$(cuda_version_candidates | awk -v series="$requested_cuda" 'index($0,series ".")==1 && !found++ {print}') ||
+            die 'Could not query CUDA Toolkit versions.'
+        [[ -n $available ]] || die "No CUDA Toolkit $requested_cuda patch is available in the configured repositories."
+        requested_cuda=$available
     fi
 }
 
@@ -249,8 +293,15 @@ apt_repo_versions() {
 }
 
 apt_repo_version() {
-    apt_repo_versions "$1" | awk -v branch="${2:-}" -v target="${3:-}" '
-        (!branch || index($3, branch ".") == 1) && (!target || $3 == target) && !found++ {print $2}'
+    local branch=${2:-} target=${3:-} listing name version upstream newest=
+    listing=$(apt_repo_versions "$1") || return
+    while read -r name version upstream; do
+        [[ -n $version ]] || continue
+        [[ -z $branch || $upstream == "$branch".* ]] || continue
+        [[ -z $target || $upstream == "$target" ]] || continue
+        if [[ -z $newest ]] || dpkg --compare-versions "$version" gt "$newest"; then newest=$version; fi
+    done <<< "$listing"
+    printf '%s\n' "$newest"
 }
 
 install_ubuntu() (
@@ -274,6 +325,11 @@ install_ubuntu() (
         [[ -n $driver_version ]] || die "$driver_package for ${driver_target:-$branch} is unavailable in the configured APT repositories."
         driver_packages+=("$driver_package=$driver_version")
     else
+        if [[ -z $driver_target ]]; then
+            driver_target=$(available_driver_versions open 1 | awk -F. -v branch="$branch" '$1==branch' |
+                sort -Vru | sed -n '1p') || die "Could not query NVIDIA Open branch $branch."
+            [[ -n $driver_target ]] || die "No matching NVIDIA Open driver packages are available for branch $branch."
+        fi
         driver_version=$(apt_repo_version nvidia-open "$branch" "$driver_target")
         [[ -n $driver_version ]] || die "NVIDIA Open version ${driver_target:-$branch} is unavailable in the configured APT repositories."
         # Newer branches share a package name. Select the real driver as well as the meta-package.
@@ -617,18 +673,14 @@ uninstall_nvidia() {
     fi
 }
 
-if [[ ${1:-} == --uninstall ]]; then
-    (( ! non_interactive )) || die '--non-interactive applies only to installation.'
-    (( $# == 1 )) || die 'Use --uninstall without version arguments.'
+if (( uninstall )); then
     uninstall_nvidia
     exit 0
 fi
 
-requested_driver=${1:-latest}
-requested_cuda=${2:-latest}
 if (( non_interactive )); then
     exec </dev/null
-elif (( $# == 0 )) && [[ -t 0 ]]; then
+elif (( show_install_menu )) && [[ -t 0 ]]; then
     printf '  1) Install NVIDIA driver and CUDA Toolkit\n  2) Remove NVIDIA driver and CUDA Toolkit\n' >&2
     while true; do
         read -r -p 'Action [1]: ' action || exit 0

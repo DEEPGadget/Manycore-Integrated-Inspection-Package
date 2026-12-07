@@ -705,8 +705,8 @@ fi
 shift
 for package; do
     case "$package" in
-        nvidia-open|nvidia-driver-open) versions=(580.196.07-1 620.12.01-1) ;;
-        cuda-toolkit-13-0) versions=(13.0.3-1) ;;
+        nvidia-open|nvidia-driver-open) versions=(580.196.07-1 620.12.01-1 580.200.01-1) ;;
+        cuda-toolkit-13-0) versions=(13.0.1-1 13.0.3-1) ;;
         cuda-toolkit-13-5) versions=(13.5.0-1 13.5.2-1) ;;
         libnccl2|libnccl-dev) versions=(2.29.7-1+cuda13.0 2.32.6-1+cuda13.5) ;;
         gcc-*) versions=(1.0.0-1) ;;
@@ -740,6 +740,9 @@ grep -q 'nvidia-open=580.196.07-1 .*cuda-toolkit-13-0=13.0.3-1' "$VERSION_LOG"
 : > "$VERSION_LOG"
 PATH="$base/version-bin:$PATH" bash /work/setup/install-nvidia.sh --non-interactive latest 13.0.3
 grep -q 'nvidia-open=620.12.01-1 .*cuda-toolkit-13-0=13.0.3-1' "$VERSION_LOG"
+: > "$VERSION_LOG"
+PATH="$base/version-bin:$PATH" bash /work/setup/install-nvidia.sh --driver-version 580 --cuda-version 13.0 --non-interactive
+grep -q 'nvidia-open=580.200.01-1 .*cuda-toolkit-13-0=13.0.3-1' "$VERSION_LOG"
 printf 'Bash workflow passed without Python\n'
 
 mkdir -p "$base/driver-setup" "$base/inspection-lib" "$base/driver-bin"
