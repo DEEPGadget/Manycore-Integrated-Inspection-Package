@@ -68,6 +68,7 @@ initial_npu_inventory() {
         function clean(value) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); return value }
         {
             gsub(/│/, "|")
+            gsub(/┃/, "|")
             n=split($0, cell, "|")
             for (i=2; i<n; i++) {
                 value=clean(cell[i])
