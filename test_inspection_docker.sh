@@ -511,6 +511,16 @@ test -x "$base/setup-ok/projects/gadget-burn/gadget_burn"
 grep -Fxq "공용 빌드 디렉터리: $base/setup-ok/projects/gadget-burn" "$native/raw/build-gadget-burn.log"
 test -z "$(find "$MANYCORE_STORAGE_ROOT/build" -type d -name 'gadget-burn.*' -print -quit)"
 
+for attempt in 1 2; do
+    bash /work/run-inspection.sh step logs --sn LOGS-ONLY --inspection-type software \
+        --output "$base/logs-only" --setup-workdir "$base/setup-ok"
+    logs_case="$base/logs-only/inspection_LOGS-ONLY"
+    test -L "$logs_case/software"
+    test -f "$logs_case/software/attachments/log-grabber.tar.gz"
+    jq -e '.stage=="step_complete" and .steps.logs.status=="completed" and (.steps.tests==null)' \
+        "$logs_case/software/manifest.json"
+done
+
 mv "$base/bin/nvidia-smi" "$base/nvidia-smi.saved"
 bash /work/run-inspection.sh collect --case-id docker-basic --serial NO-GPU --os-context test --output "$base/basic"
 failure=0

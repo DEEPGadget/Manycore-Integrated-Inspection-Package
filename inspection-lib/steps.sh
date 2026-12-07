@@ -167,8 +167,15 @@ run_independent_step() {
     if [[ $step != prepare && -r $run_dir/06_memory.log ]]; then
         if [[ $(jq -r '.stage' "$manifest") == ready_for_review && $previous_state != ready_for_review ]]; then
             publish_inspection_outputs || { stage export_failed; return 2; }
+            return 0
         else
             export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
+        fi
+    fi
+    if [[ $step == logs && $inspection_type == software && ${run_dir%/*} == "$case_dir/raw" ]]; then
+        if ! publish_inspection_view "raw/${run_dir##*/}"; then
+            printf '소프트웨어 검수 링크 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
+            return 2
         fi
     fi
     return "$rc"
