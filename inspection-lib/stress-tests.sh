@@ -458,7 +458,11 @@ run_stress_tests() {
     elif ! has_accelerator nvidia; then
         write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
     elif (( selected_gpu_count >= 2 )); then
-        collect_nccl_comparison
+        if [[ -x $nccl ]]; then
+            collect_nccl_comparison
+        else
+            write_result 28_nccl error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
+        fi
     else
         write_result 28_nccl not_collected "NCCL 시험에는 GPU 2개 이상 필요 · 선택 ${selected_gpu_count}개"
     fi

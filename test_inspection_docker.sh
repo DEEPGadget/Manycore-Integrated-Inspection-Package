@@ -631,10 +631,16 @@ export MOCK_LOAD_TRACE="$base/workloads"
 for type in ADD RMA; do
     : > "$MOCK_LOAD_TRACE"
     dimm_absent=0
-    if [ "$type" = RMA ]; then dimm_absent=1; fi
-    MOCK_DIMM_ABSENT=$dimm_absent bash /work/run-inspection.sh collect --case-id "$type" --sn "$type" --os-context test \
-        --output "$base/profiles" --release-type "$type" --run-tests \
-        --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
+    nccl_path="$base/bin/nccl"
+    expected_nccl=collected
+    if [ "$type" = RMA ]; then
+        dimm_absent=1
+        nccl_path="$base/missing-nccl"
+        expected_nccl=error
+    fi
+    MOCK_DIMM_ABSENT=$dimm_absent bash /work/run-inspection.sh start --case-id "$type" --sn "$type" --os-context test \
+        --output "$base/profiles" --inspection-type software --release-type "$type" \
+        --burnin "$base/bin/burnin" --nccl "$nccl_path" --burn-seconds 3 --idle-seconds 0
     profile="$base/profiles/inspection_$type/software"
     grep -q '^burn 3 5' "$MOCK_LOAD_TRACE"
     test "$(wc -l < "$MOCK_LOAD_TRACE")" -eq 1
@@ -642,7 +648,9 @@ for type in ADD RMA; do
     grep -Fq '유휴 온도 측정' "$profile/25_burnin.log"
     grep -Fq 'GPU1(C) 최대: 71 °C' "$profile/25_burnin.log"
     test -s "$profile/burnin/temperatures.csv"
-    jq -e '.items["25_burnin"].status=="collected" and .items["27_disk_test"].status=="not_collected"' "$profile/manifest.json"
+    jq -e --arg nccl "$expected_nccl" '.burning=="no-disk"
+        and .items["25_burnin"].status=="collected" and .items["27_disk_test"].status=="not_collected"
+        and .items["28_nccl"].status==$nccl' "$profile/manifest.json"
 done
 grep -Fq '미수집 · 읽을 수 있는 DIMM 온도 센서 없음' "$base/profiles/inspection_RMA/software/25_burnin.log"
 : > "$MOCK_LOAD_TRACE"

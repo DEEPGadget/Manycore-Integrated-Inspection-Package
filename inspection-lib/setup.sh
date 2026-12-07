@@ -291,7 +291,7 @@ prepare_nvidia_tests() {
                 provision_nccl 0 || nccl=
             fi
         fi
-        if [[ ! -x $nccl ]]; then
+        if [[ ! -x $nccl && $release_type != add && $release_type != rma ]]; then
             write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
             return 1
         fi
@@ -319,7 +319,7 @@ rebuild_gadget_burn() {
     local checkout_log=raw/setup-gadget-burn.log
     local -a make_args
     if [[ -z ${BURN_DIR:-} && ! -f $source_dir/Makefile ]]; then
-        if (( ${skip_install:-0} )); then
+        if (( ${skip_install:-0} )) && [[ $release_type != add && $release_type != rma ]]; then
             write_result "${prepare_item:-00_prepare}" error "설치 생략 모드에서 사용할 gadget-burn 소스를 찾을 수 없습니다. $source_dir"
             return 1
         fi

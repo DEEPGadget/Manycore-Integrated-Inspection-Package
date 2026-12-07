@@ -113,7 +113,7 @@ apply_start_defaults() {
 }
 
 parse_options() {
-    local legacy_nvme=
+    local legacy_nvme= release_explicit=0 burning_explicit=0
     while (( $# )); do
         local key=$1 field
         case "$key" in
@@ -149,9 +149,14 @@ parse_options() {
             case "$2" in new|add|rma|other) field=release_type ;; esac
         fi
         if [[ $field == inspection_type ]]; then inspection_type_explicit=1; fi
+        if [[ $key == --release-type ]]; then release_explicit=1; fi
+        if [[ $key == --burning ]]; then burning_explicit=1; fi
         printf -v "$field" '%s' "$2"
         shift 2
     done
+    if (( release_explicit && ! burning_explicit )) && [[ ${release_type,,} == add || ${release_type,,} == rma ]]; then
+        burning=
+    fi
     if [[ $mode == resume && $burning == on ]]; then
         case "$legacy_nvme" in --no-nvme-burn) burning=no-disk ;; *) burning= ;; esac
     fi
@@ -442,7 +447,7 @@ if [[ $mode == step ]]; then
 fi
 if [[ $mode == start ]]; then
     saved_manifest=$(latest_inspection_manifest "$(result_directory)" "$inspection_type") || saved_manifest=
-    if [[ -f $saved_manifest ]] &&
+    if [[ $release_type != add && $release_type != rma && -f $saved_manifest ]] &&
         jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null &&
         pending_setup_matches_request "$saved_manifest" "$@"; then
         printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
