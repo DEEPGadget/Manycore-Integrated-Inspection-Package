@@ -18,7 +18,7 @@ Ubuntu 커널 관리
   sudo bash setup/manage-kernels.sh remove [VERSION] [--dry-run|--yes]
   sudo bash setup/manage-kernels.sh cleanup [--dry-run|--yes]
 
-VERSION을 생략하면 대화형 터미널에서 ↑/↓, Enter로 선택합니다. q는 취소입니다.
+VERSION을 생략하면 대화형 터미널에서 -generic 커널을 ↑/↓와 Enter로 선택합니다. q는 취소입니다.
 VERSION은 6.8.0-100-generic처럼 uname -r 형식으로 지정합니다.
 일괄 정리는 실행 중인 커널만 보관합니다.
 삭제 전 실제 APT 삭제 계획을 확인할 수 있습니다.
@@ -63,7 +63,7 @@ available_kernels() {
     local -a candidates=()
     names=$(apt-cache pkgnames linux-image-) || return
     while IFS= read -r package; do
-        [[ $package == linux-image-* && $package != *-dbgsym ]] || continue
+        [[ $package == linux-image-*-generic ]] || continue
         release=${package#linux-image-}
         if [[ $release =~ $kernel_pattern ]]; then
             candidates+=("$package" "linux-modules-$release" "linux-headers-$release")
@@ -199,8 +199,12 @@ purge_kernels() {
 
 kernel_menu() {
     [[ -t 0 ]] || { usage; return 2; }
-    local choice
-    list_kernels "$running" "${kernels[@]}"
+    local choice release
+    local -a generic=()
+    for release in "${kernels[@]}"; do
+        if [[ $release == *-generic ]]; then generic+=("$release"); fi
+    done
+    list_kernels "$running" "${generic[@]}"
     printf '\n1) 설치\n2) 버전 지정 삭제\n3) 미사용 버전 일괄 삭제\n4) 다음 부팅 커널 선택\n0) 종료\n'
     read -r -p '선택 ' choice || return 0
     case "$choice" in
@@ -260,7 +264,7 @@ main() {
         apt-get -o APT::Update::Error-Mode=any update
         if [[ -z $release ]]; then
             listing=$(available_kernels) || die '저장소에서 커널 버전을 조회할 수 없습니다.'
-            [[ -n $listing ]] || die '저장소에서 설치할 수 있는 커널을 찾을 수 없습니다.'
+            [[ -n $listing ]] || die '저장소에서 설치할 수 있는 generic 커널을 찾을 수 없습니다.'
             mapfile -t choices <<< "$listing"
             release=$(choose_version '설치할 Ubuntu 커널' "${choices[@]}") || return 0
         fi
@@ -271,13 +275,14 @@ main() {
     if [[ $command != cleanup && -z $release ]]; then
         local prompt='다음 부팅에 사용할 커널'
         for candidate in "${kernels[@]}"; do
+            [[ $candidate == *-generic ]] || continue
             if [[ $command != remove || $candidate != "$running" ]]; then choices+=("$candidate"); fi
         done
         if [[ $command == remove ]]; then
             prompt='삭제할 커널'
-            if (( ! ${#choices[@]} )); then printf '삭제할 미사용 커널이 없습니다.\n'; return 0; fi
+            if (( ! ${#choices[@]} )); then printf '삭제할 미사용 generic 커널이 없습니다.\n'; return 0; fi
         fi
-        (( ${#choices[@]} )) || die '설치된 커널을 찾을 수 없습니다.'
+        (( ${#choices[@]} )) || die '설치된 generic 커널을 찾을 수 없습니다.'
         mapfile -t choices < <(printf '%s\n' "${choices[@]}" | sort -Vr)
         release=$(choose_version "$prompt" "${choices[@]}") || return 0
     fi
