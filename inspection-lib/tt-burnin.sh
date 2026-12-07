@@ -108,7 +108,7 @@ tt_burnin_supervise() (
 
 record_tt_burnin() {
     local append_result=$1 work="$run_dir/burnin-tt" raw=raw/25_tt_burnin.log
-    local executable rc=0 status=collected report pid index previous
+    local executable rc=0 status=collected report pid index previous device_lock
     if [[ -d $work ]]; then
         previous=$(mktemp -d -- "$run_dir/burnin-tt-previous.XXXXXXXX") || return
         mv -T -- "$work" "$previous/work" || return
@@ -149,6 +149,7 @@ record_tt_burnin() {
     else
         write_result 25_burnin "$status" "$report" "$raw"
     fi
+    exec {device_lock}<&-
     update_manifest --arg status "$status" --arg raw "$raw" '
         .items["25_burnin"].tenstorrent={status:$status,raw:$raw}
         | if $status=="error" then .items["25_burnin"].status="error" else . end'
