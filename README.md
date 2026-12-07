@@ -68,7 +68,7 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 
 ## Ubuntu 커널 관리
 
-`setup/manage-kernels.sh`는 저장소 루트에서 실행합니다. 인수 없이 시작하거나 설치·부팅·삭제 명령의 커널 버전을 생략하면 `-generic` 커널을 ↑/↓와 Enter로 선택합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다.
+`setup/manage-kernels.sh`는 저장소 루트에서 실행합니다. 인수 없이 시작하거나 설치·부팅·삭제 명령의 커널 버전을 생략하면 `-generic` 커널을 ↑/↓와 Enter로 선택합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다. HWE 커널 삭제로 업데이트 메타패키지가 영향을 받으면 현재 커널과 일치하는 GA 후보를 확인하고, 메타패키지 전환과 커널 삭제를 한 번의 APT 작업으로 진행합니다.
 
 ~~~bash
 bash setup/manage-kernels.sh list

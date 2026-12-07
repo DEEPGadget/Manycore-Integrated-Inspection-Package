@@ -21,6 +21,7 @@ Ubuntu 커널 관리
 VERSION을 생략하면 대화형 터미널에서 -generic 커널을 ↑/↓와 Enter로 선택합니다. q는 취소입니다.
 VERSION은 6.8.0-100-generic처럼 uname -r 형식으로 지정합니다.
 일괄 정리는 실행 중인 커널만 보관합니다.
+HWE 커널 정리 시 실행 중인 커널과 GA 업데이트 패키지가 일치하면 GA로 전환합니다.
 삭제 전 실제 APT 삭제 계획을 확인할 수 있습니다.
 EOF
 }
@@ -119,7 +120,7 @@ kernel_removal_packages() {
         for release in "${targets[@]}"; do
             case "$package" in
                 linux-image-"$release"|linux-image-unsigned-"$release"|linux-headers-"$release"|\
-                linux-modules-*-"$release"|linux-modules-"$release"|linux-objects-*-"$release"|\
+                linux-modules-*-"$release"|linux-modules-"$release"|linux-main-modules-*-"$release"|linux-objects-*-"$release"|\
                 linux-signatures-*-"$release"|linux-tools-"$release"|linux-cloud-tools-"$release"|\
                 linux-image-"$release"-dbgsym)
                     printf '%s\n' "$package"
@@ -156,10 +157,27 @@ clear_removed_grub_entries() {
     if (( ${#keys[@]} )); then grub-editenv - unset "${keys[@]}"; fi
 }
 
+ga_candidate_for_running_kernel() {
+    local running=$1 candidate dependencies
+    candidate=$(apt-cache policy linux-generic | awk '$1=="Candidate:" && !found++ {print $2}') || return
+    [[ -n $candidate && $candidate != '(none)' ]] || return 1
+    dependencies=$(apt-cache depends linux-image-generic linux-headers-generic) || return
+    awk -v running="$running" '
+        /^[^[:space:]]/ {package=$1; sub(/:[^:]+$/, "", package)}
+        $1=="Depends:" {
+            dependency=$2; sub(/:[^:]+$/, "", dependency)
+            if (package=="linux-image-generic" && dependency=="linux-image-" running) image=1
+            if (package=="linux-headers-generic" && dependency=="linux-headers-" running) headers=1
+        }
+        END {exit !(image && headers)}
+    ' <<< "$dependencies" || return
+    printf '%s\n' "$candidate"
+}
+
 purge_kernels() {
-    local mode=$1 requested=$2 confirmation=$3 release plan action package answer
-    local -a targets=() retained=() packages=()
-    local -A allowed=()
+    local mode=$1 requested=$2 confirmation=$3 release plan action package answer ga_version abi
+    local -a targets=() retained=() packages=() transaction=() hwe_meta=()
+    local -A allowed=() allowed_installs=()
     local -a apt_options=(-o APT::Get::AutomaticRemove=false)
     if [[ $mode == remove && $requested == "$running" ]]; then
         die "실행 중인 커널은 삭제할 수 없습니다. $requested"
@@ -180,20 +198,56 @@ purge_kernels() {
     printf '  %s\n' "${targets[@]}"
     printf '보관할 커널\n'
     printf '  %s\n' "${retained[@]}"
-    plan=$(apt-get -s "${apt_options[@]}" purge -- "${packages[@]}") || die 'APT 삭제 계획을 계산할 수 없습니다.'
+    transaction=(purge -- "${packages[@]}")
+    plan=$(apt-get -s "${apt_options[@]}" "${transaction[@]}") || die 'APT 삭제 계획을 계산할 수 없습니다.'
+
     while read -r action package; do
-        if [[ $action == Inst || -z ${allowed[${package%%:*}]:-} ]]; then
-            die "APT가 삭제 대상 외의 패키지를 변경하려고 합니다. $package"
+        [[ $action == Remv || $action == Purg ]] || continue
+        package=${package%%:*}
+        case "$package" in
+            "linux-generic-hwe-$VERSION_ID"|"linux-image-generic-hwe-$VERSION_ID"|"linux-headers-generic-hwe-$VERSION_ID")
+                hwe_meta+=("$package")
+                ;;
+        esac
+    done < <(awk '$1=="Remv" || $1=="Purg" {print $1,$2}' <<< "$plan")
+
+    if (( ${#hwe_meta[@]} )); then
+        ga_version=$(ga_candidate_for_running_kernel "$running") ||
+            die "실행 중인 커널 $running 과 GA 업데이트 후보가 일치하지 않아 HWE 자동 전환을 중단했습니다."
+        abi=${running%-*}
+        for package in linux-generic linux-image-generic linux-headers-generic \
+            "linux-image-$running" "linux-modules-$running" "linux-modules-extra-$running" \
+            "linux-headers-$running" "linux-headers-$abi"; do
+            allowed_installs[$package]=1
+        done
+        transaction=(--no-install-recommends --purge install -- "linux-generic=$ga_version")
+        for package in "${packages[@]}" "${hwe_meta[@]}"; do
+            allowed[$package]=1
+            transaction+=("$package-")
+        done
+        plan=$(apt-get -s "${apt_options[@]}" "${transaction[@]}") ||
+            die 'GA 전환과 이전 커널 삭제 계획을 계산할 수 없습니다.'
+        printf '커널 업데이트 경로 전환 HWE → GA (linux-generic %s)\n' "$ga_version"
+    fi
+
+    while read -r action package; do
+        package=${package%%:*}
+        if [[ $action == Inst ]]; then
+            [[ -n ${allowed_installs[$package]:-} ]] ||
+                die "APT가 삭제 대상 외의 패키지를 변경하려고 합니다. $package"
+        else
+            [[ -n ${allowed[$package]:-} ]] ||
+                die "APT가 삭제 대상 외의 패키지를 변경하려고 합니다. $package"
         fi
     done < <(awk '$1=="Remv" || $1=="Purg" || $1=="Inst" {print $1,$2}' <<< "$plan")
     printf '%s\n' "$plan"
     if [[ $confirmation == --dry-run ]]; then return; fi
     if [[ $confirmation != --yes ]]; then
         if [[ ! -t 0 ]]; then die '대화형 실행 또는 --yes를 지정하세요.'; fi
-        read -r -p '위 커널을 삭제하려면 y를 입력하세요. ' answer || return 0
+        read -r -p '위 APT 작업을 실행하려면 y를 입력하세요. ' answer || return 0
         if [[ $answer != y && $answer != Y ]]; then printf '삭제를 취소했습니다.\n'; return; fi
     fi
-    apt-get -y "${apt_options[@]}" purge -- "${packages[@]}" || return
+    apt-get -y "${apt_options[@]}" "${transaction[@]}" || return
     clear_removed_grub_entries "${targets[@]}"
 }
 
