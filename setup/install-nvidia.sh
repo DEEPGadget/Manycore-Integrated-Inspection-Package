@@ -8,7 +8,7 @@ die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf 'Usage: sudo bash install-nvidia.sh [--non-interactive] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
     printf '       sudo bash install-nvidia.sh --uninstall\n'
-    printf 'Run without arguments in a terminal to install or remove the NVIDIA driver.\n'
+    printf 'Run without arguments in a terminal to install or remove the NVIDIA driver and CUDA Toolkit.\n'
     printf 'Use --non-interactive to install without menus or package configuration prompts.\n'
     printf 'Supported: Ubuntu 22.04/24.04/26.04, Linux Mint 21.x, Rocky Linux 9 and RHEL 9 (x86_64).\n'
     printf 'Non-interactive defaults: newest NVIDIA Open driver and CUDA Toolkit, plus CUDA-matched NCCL.\n'
@@ -383,7 +383,7 @@ install_el9() {
     dnf -y install "${kernel_packages[@]}" "${driver_packages[@]}" "$toolkit_package"
 }
 
-installed_driver_packages() {
+installed_nvidia_packages() {
     local installed package name
     if [[ $installer == install_ubuntu ]]; then
         installed=$(dpkg-query -W -f='${db:Status-Status}\t${binary:Package}\n' |
@@ -394,7 +394,7 @@ installed_driver_packages() {
     while IFS= read -r package; do
         name=${package%%:*}
         case $name in
-            libnvidia-container*) continue ;;
+            libnvidia-container*|cuda-keyring|cuda-repo-*) continue ;;
             cuda-drivers|cuda-drivers-*|cuda-compat-*|cuda-mps|cuda-mps-*|\
             libnvidia-*|libnvsdm*|libnvoptix*|libnvcuvid*|libcuda1*|libxnvctrl*|libXNVCtrl*|\
             linux-modules-nvidia-*|linux-objects-nvidia-*|linux-signatures-nvidia-*|\
@@ -405,7 +405,13 @@ installed_driver_packages() {
             nvidia-modprobe|nvidia-persistenced|nvidia-powerd|nvidia-prime|\
             nvidia-settings*|nvidia-xconfig|nvidia-libXNVCtrl|nvidia-peermem*|\
             nvidia-suspend*|nvidia-hibernate*|nvidia-resume*)
-                printf '%s\n' "$package"
+                printf 'driver\t%s\n' "$package"
+                ;;
+            cuda|cuda-*|nvidia-cuda-toolkit|nvidia-cuda-toolkit-*|nvidia-cuda-dev|nvidia-cuda-doc|nvidia-cuda-gdb|\
+            libcublas*|libcudart*|libcufft*|libcufile*|libcurand*|libcusolver*|libcusparse*|\
+            libcupti*|libcudacxx*|libcu++*|libnpp*|libnvjpeg*|libnvrtc*|libnvjitlink*|libnvfatbin*|\
+            libnvptxcompiler*|libnvvm*|libcudla*|libcuxxfilt*|gds-tools*|nsight-compute*|nsight-systems*)
+                printf 'cuda\t%s\n' "$package"
                 ;;
         esac
     done <<< "$installed"
@@ -509,12 +515,35 @@ cleanup_driver_modules() {
     (( ! ownership_failed )) || die 'Some package-owned NVIDIA kernel modules remain. Remove their owning packages and retry.'
 }
 
-uninstall_driver() {
-    local listing modules paths loaded name version answer
-    local runfile=0 reset_stream=0
-    local -a packages=()
-    listing=$(installed_driver_packages) || die 'Could not query installed packages.'
-    if [[ -n $listing ]]; then mapfile -t packages <<< "$listing"; fi
+remove_managed_cuda_path() {
+    local user=${SUDO_USER:-root} home
+    home=$(getent passwd "$user" | cut -d: -f6) || return
+    [[ $home == /* && -f $home/.bashrc ]] || return 0
+    runuser -u "$user" -- sed -i --follow-symlinks '/ # mcs-mirror-cuda-path$/d' "$home/.bashrc"
+}
+
+trusted_cuda_uninstaller() {
+    local path=$1 owner permissions
+    [[ $(realpath -e -- "$path") == "$path" ]] || return 1
+    while [[ $path != / ]]; do
+        read -r owner permissions < <(stat -c '%u %a' -- "$path") || return 1
+        [[ $owner == 0 && $permissions =~ ^[0-7]+$ ]] || return 1
+        (( (8#$permissions & 8#22) == 0 )) || return 1
+        path=${path%/*}
+        path=${path:-/}
+    done
+}
+
+uninstall_nvidia() {
+    local listing modules paths loaded name version answer kind package tool
+    local runfile=0 reset_stream=0 driver_packages=0 driver_cleanup=0 cuda_cleanup=0
+    local -a packages=() cuda_uninstallers=()
+    listing=$(installed_nvidia_packages) || die 'Could not query installed packages.'
+    while IFS=$'\t' read -r kind package; do
+        [[ -n $package ]] || continue
+        packages+=("$package")
+        if [[ $kind == driver ]]; then driver_packages=1; else cuda_cleanup=1; fi
+    done <<< "$listing"
     modules=$(registered_driver_modules) || die 'Could not query DKMS registrations.'
     if [[ -x /usr/bin/nvidia-uninstall ]]; then
         if [[ $installer == install_ubuntu ]]; then
@@ -523,26 +552,36 @@ uninstall_driver() {
             rpm -qf /usr/bin/nvidia-uninstall >/dev/null 2>&1 || runfile=1
         fi
     fi
+    for tool in /usr/local/cuda-[0-9]*/bin/cuda-uninstaller; do
+        [[ $tool =~ ^/usr/local/cuda-[0-9]+\.[0-9]+(\.[0-9]+)?/bin/cuda-uninstaller$ && -f $tool && -x $tool ]] || continue
+        trusted_cuda_uninstaller "$tool" ||
+            die "Check the CUDA uninstaller path and ownership: $tool"
+        cuda_uninstallers+=("$tool")
+        cuda_cleanup=1
+    done
     if [[ $installer == install_el9 && -f /etc/dnf/modules.d/nvidia-driver.module ]] &&
         grep -Eq '^state[[:space:]]*=[[:space:]]*enabled[[:space:]]*$' /etc/dnf/modules.d/nvidia-driver.module; then
         reset_stream=1
     fi
 
-    if (( runfile && ${#packages[@]} )); then
+    if (( runfile && driver_packages )); then
         die 'Found both a runfile uninstaller and driver packages. Run sudo /usr/bin/nvidia-uninstall first, then retry --uninstall.'
     fi
     paths=$(driver_module_files) || die 'Could not scan the kernel module directories.'
     loaded=$(loaded_driver_modules)
-    if (( ${#packages[@]} == 0 && ! runfile && ! reset_stream )) &&
-        [[ -z $modules && -z $paths && -z $loaded &&
-            ! -e /var/lib/dkms/nvidia && ! -L /var/lib/dkms/nvidia &&
-            ! -e /var/lib/dkms/nvidia-open && ! -L /var/lib/dkms/nvidia-open ]] &&
-        ! driver_in_boot_images; then
-        printf 'No installed NVIDIA driver or residual kernel modules found.\n'
+    if (( driver_packages || runfile || reset_stream )) ||
+        [[ -n $modules || -n $paths || -n $loaded ||
+            -e /var/lib/dkms/nvidia || -L /var/lib/dkms/nvidia ||
+            -e /var/lib/dkms/nvidia-open || -L /var/lib/dkms/nvidia-open ]] ||
+        driver_in_boot_images; then
+        driver_cleanup=1
+    fi
+    if (( ! driver_cleanup && ! cuda_cleanup )); then
+        printf 'No NVIDIA driver or CUDA Toolkit installation found.\n'
         return
     fi
 
-    printf 'Remove the NVIDIA driver. GPU workloads and graphical sessions may be affected.\n'
+    printf 'Remove the NVIDIA driver and CUDA Toolkit. GPU workloads and graphical sessions may be affected.\n'
     if (( ${#packages[@]} )); then
         if [[ $installer == install_ubuntu ]]; then
             apt-get -o APT::Get::AutomaticRemove=false -o APT::Get::Assume-Yes=false purge "${packages[@]}"
@@ -550,14 +589,20 @@ uninstall_driver() {
             dnf --disablerepo='*' --setopt=clean_requirements_on_remove=False --setopt=assumeyes=False remove "${packages[@]}"
         fi
     else
-        printf 'Continue with driver cleanup? [y/N] ' >&2
+        printf 'Continue with cleanup? [y/N] ' >&2
         if ! read -r answer || [[ ! $answer =~ ^([yY]|[yY][eE][sS])$ ]]; then
             printf 'Removal cancelled.\n'
             return
         fi
-        if (( runfile )); then /usr/bin/nvidia-uninstall; fi
     fi
 
+    for tool in "${cuda_uninstallers[@]}"; do "$tool"; done
+    if (( cuda_cleanup )); then
+        remove_managed_cuda_path
+        printf 'CUDA Toolkit cleanup completed.\n'
+    fi
+    if (( ! driver_cleanup )); then return 0; fi
+    if (( runfile )); then /usr/bin/nvidia-uninstall; fi
     modules=$(registered_driver_modules) || die 'Could not check remaining DKMS registrations.'
     while read -r name version; do
         if [[ -n $name ]]; then dkms remove -m "$name" -v "$version" --all; fi
@@ -575,7 +620,7 @@ uninstall_driver() {
 if [[ ${1:-} == --uninstall ]]; then
     (( ! non_interactive )) || die '--non-interactive applies only to installation.'
     (( $# == 1 )) || die 'Use --uninstall without version arguments.'
-    uninstall_driver
+    uninstall_nvidia
     exit 0
 fi
 
@@ -584,12 +629,12 @@ requested_cuda=${2:-latest}
 if (( non_interactive )); then
     exec </dev/null
 elif (( $# == 0 )) && [[ -t 0 ]]; then
-    printf '  1) Install NVIDIA driver and CUDA Toolkit\n  2) Remove NVIDIA driver and kernel modules\n' >&2
+    printf '  1) Install NVIDIA driver and CUDA Toolkit\n  2) Remove NVIDIA driver and CUDA Toolkit\n' >&2
     while true; do
         read -r -p 'Action [1]: ' action || exit 0
         case ${action:-1} in
             1) select_installation; break ;;
-            2) uninstall_driver; exit 0 ;;
+            2) uninstall_nvidia; exit 0 ;;
             *) printf 'Choose 1 or 2.\n' >&2 ;;
         esac
     done
