@@ -17,14 +17,14 @@ bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 
 준비가 끝난 장비는 `bash run-inspection.sh --skip-install --sn SN001`로 바로 검수할 수 있습니다. 설치·빌드·부하 시험·진단 수집의 진행 로그는 터미널에 표시됩니다.
 
-초기검수는 NVIDIA, Furiosa RNGD, Tenstorrent를 자동으로 감지합니다. 기본 부하에는 CPU와 RAM이 포함되며 유휴 온도는 기본 60초간 기록합니다. NVIDIA는 GPU 번호를 선택할 수 있고, RNGD와 Tenstorrent는 전체 칩을 시험합니다. 초기검수 가속기 중단 온도는 70°C입니다.
+초기검수는 NVIDIA, Furiosa RNGD, Tenstorrent를 자동으로 감지해 GPU와 NPU만 버닝합니다. 유휴 온도는 기본 60초간 기록합니다. NVIDIA는 GPU 번호를 선택할 수 있고, RNGD와 Tenstorrent는 전체 칩을 시험합니다. 초기검수 가속기 중단 온도는 70°C입니다.
 
 ```bash
 bash run-inspection.sh initial --help
 bash run-inspection.sh initial --gpus 0,2
 ```
 
-동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형과 초기검수는 `no-disk`입니다. NVMe는 부팅 디스크와 중복 장치를 제외합니다. 쓰기 가능한 마운트는 임시 파일로 읽기·쓰기를 시험하고, 나머지 NVMe는 읽기 전용으로 시험합니다. `--scratch DIR`로 마운트 경로 범위를 제한할 수 있습니다.
+동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형은 `no-disk`입니다. 초기검수는 `gpu-only`와 `off`를 지원합니다. NVMe는 부팅 디스크와 중복 장치를 제외합니다. 쓰기 가능한 마운트는 임시 파일로 읽기·쓰기를 시험하고, 나머지 NVMe는 읽기 전용으로 시험합니다. `--scratch DIR`로 마운트 경로 범위를 제한할 수 있습니다.
 
 `--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 소프트웨어 검수에서 NVIDIA GPU를 2장 이상 선택했을 때 실행합니다. 하드웨어 검수, `cpu-only`, 초기검수는 NCCL을 생략합니다.
 

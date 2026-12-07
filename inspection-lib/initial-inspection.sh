@@ -154,8 +154,8 @@ initial_inspection_usage() {
   bash run-inspection.sh initial [옵션]
 
 옵션
-  --gpus all|0,2     NVIDIA 버닝 대상 GPU 번호 (기본 all, CPU·RAM과 동시 부하)
-  --burning PROFILE  full | no-disk | gpu-only | cpu-only | off (기본 no-disk)
+  --gpus all|0,2     NVIDIA 버닝 대상 GPU 번호 (기본 all)
+  --burning PROFILE  gpu-only (기본, GPU·NPU 부하) | off (진단 로그만 수집)
   --burn-seconds N   버닝 시간 (기본 3600초)
   --idle-seconds N   버닝 후 유휴 온도 수집 60~600초 (기본 60초)
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
@@ -170,7 +170,7 @@ EOF
 
 run_initial_inspection() {
     local -a args=("$@")
-    local seconds=3600 idle_seconds=60 profile=no-disk burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
+    local seconds=3600 idle_seconds=60 profile=gpu-only burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
     local selected_gpus=all initial_result_key initial_result_dir accelerators
     local nvidia=0 nvidia_serials= inventory_rc=0
     while (( $# )); do
@@ -195,7 +195,10 @@ run_initial_inspection() {
                 idle_seconds=$2
                 shift ;;
             --burning)
-                case "${2:-}" in full|no-disk|gpu-only|cpu-only|off) profile=$2 ;; *) initial_inspection_usage >&2; return 2 ;; esac
+                case "${2:-}" in
+                    gpu-only|off) profile=$2 ;;
+                    *) printf '초기 검수의 --burning은 gpu-only 또는 off만 지원합니다.\n' >&2; return 2 ;;
+                esac
                 shift ;;
             --no-burn) profile=off ;;
             *) initial_inspection_usage >&2; return 2 ;;
