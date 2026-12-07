@@ -66,6 +66,18 @@ sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
 - 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. 기존 `--burn --time N` 호출도 장비 수집만 실행합니다.
 - `setup/`은 설치 스크립트, `inspection-lib/`는 검수 단계와 로그 수집 코드입니다. `migrate-packages.sh --help`에서 패키지 마이그레이션 명령을 확인할 수 있습니다.
 
+## Ubuntu 커널 관리
+
+`manage-kernels.sh`는 저장소 루트에서 실행합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다.
+
+~~~bash
+bash manage-kernels.sh list
+sudo bash manage-kernels.sh install 6.8.0-100-generic
+sudo bash manage-kernels.sh boot 6.8.0-100-generic
+sudo bash manage-kernels.sh cleanup --dry-run
+~~~
+
+
 ## 모의 테스트
 
 ```bash
