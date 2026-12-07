@@ -22,10 +22,14 @@ read_npu_host
 install_npu_packages tenstorrent https://ppa.tenstorrent.com/ubuntu/ "$codename" \
     https://ppa.tenstorrent.com/tt-pkg-key.asc manycore-tenstorrent "$driver" "$tool"
 
-cache=$(tt_smi_cache)
-if smi_display_version=$(tt-smi --version 2>&1); then
+launcher=/usr/local/bin/tt-smi
+if smi_display_version=$(/usr/bin/tt-smi --version 2>&1); then
     printf 'TT-SMI %s\n' "$smi_display_version"
-    if [[ -f $cache/.ready ]]; then rm -f -- "$cache/.ready"; fi
+    if tt_smi_managed_launcher >/dev/null; then
+        rm -- "$launcher"
+    fi
+    cache=$(tt_smi_cache)
+    if [[ -f $cache/.ready ]]; then rm -- "$cache/.ready"; fi
 else
     # Some vendor DEBs omit tt-umd even though their Python distribution declares it.
     printf 'TT-SMI 시스템 패키지 실행 오류 · %s\n' "${smi_display_version##*$'\n'}" >&2
@@ -34,21 +38,29 @@ else
     smi_version=${smi_version%%-*}
     [[ $smi_version =~ ^[0-9]+(\.[0-9]+)+$ ]] ||
         { printf 'TT-SMI Python 배포 버전을 확인할 수 없습니다. %s\n' "$smi_package" >&2; exit 2; }
-    ensure_manycore_dir "$manycore_storage_root"
-    ensure_manycore_dir "$manycore_build_dir"
-    ensure_manycore_dir "$cache"
-    exec {smi_lock}< "$cache"
+    if [[ -e $launcher || -L $launcher ]] && ! tt_smi_managed_launcher >/dev/null; then
+        printf '기존 TT-SMI 실행 파일과 충돌합니다. %s\n' "$launcher" >&2
+        exit 2
+    fi
+    system_dir=/opt/manycore/tt-smi
+    install -d -m 0755 -- "$system_dir"
+    exec {smi_lock}< "$system_dir"
     flock -x "$smi_lock"
-    if [[ ! -f $cache/.ready || ! -x $cache/venv/bin/tt-smi || $(<"$cache/.ready") != "$smi_version" ]]; then
+    venv="$system_dir/$smi_version"
+    if ! "$venv/bin/tt-smi" --version >/dev/null 2>&1; then
         printf 'TT-SMI APT 의존성 오류 · 공식 Python 배포본 %s 준비\n' "$smi_version"
         ensure_tt_python
-        if [[ -f $cache/.ready ]]; then rm -f -- "$cache/.ready"; fi
-        python3 -m venv "$cache/venv"
-        "$cache/venv/bin/python" -m pip --disable-pip-version-check install "tt-smi==$smi_version"
-        "$cache/venv/bin/tt-smi" --version
-        printf '%s\n' "$smi_version" > "$cache/.ready"
+        (
+            umask 022
+            python3 -m venv "$venv"
+            "$venv/bin/python" -m pip --disable-pip-version-check install "tt-smi==$smi_version"
+        )
+    fi
+    "$venv/bin/tt-smi" --version
+    if tt_smi_managed_launcher >/dev/null; then
+        ln -sfnT -- "$venv/bin/tt-smi" "$launcher"
     else
-        "$cache/venv/bin/tt-smi" --version
+        ln -sT -- "$venv/bin/tt-smi" "$launcher"
     fi
     exec {smi_lock}<&-
 fi

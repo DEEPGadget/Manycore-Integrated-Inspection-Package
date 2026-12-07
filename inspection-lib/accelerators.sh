@@ -39,8 +39,18 @@ tt_smi_cache() {
     printf '%s/tt-smi\n' "$manycore_build_dir"
 }
 
+tt_smi_managed_launcher() {
+    local launcher=/usr/local/bin/tt-smi target
+    target=$(readlink -- "$launcher") || return 1
+    [[ $target == /opt/manycore/tt-smi/*/bin/tt-smi ]] || return 1
+    printf '%s\n' "$launcher"
+}
+
 tt_smi_executable() {
     local cache
+    if [[ -x /usr/local/bin/tt-smi ]] && tt_smi_managed_launcher; then
+        return
+    fi
     if [[ -n ${manycore_build_dir:-} ]]; then
         cache=$(tt_smi_cache)
         if [[ -f $cache/.ready && -x $cache/venv/bin/tt-smi ]]; then
