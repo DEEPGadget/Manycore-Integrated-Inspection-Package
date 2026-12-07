@@ -6,6 +6,18 @@ collect_grabber_archive() {
     if [[ ! -r $script && $setup_workdir == "$manycore_build_dir" ]]; then
         script="$script_dir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
     fi
+    if [[ ! -r $script && $mode != collect ]]; then
+        script="$setup_workdir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
+        printf '[진단] Log-Grabber 소스 준비\n' >&2
+        run_command_live 300 "$work/grabber-setup.stdout" "$work/grabber-setup.stderr" \
+            env GIT_TERMINAL_PROMPT=0 "MANYCORE_SETUP_WORKDIR=$setup_workdir" \
+            bash "$script_dir/setup/install-projects.sh" --clone-only deepgadget-log-grabber || rc=$?
+        cat "$work/grabber-setup.stdout" "$work/grabber-setup.stderr" >> "$raw"
+        if (( rc )); then
+            grabber_failure="Log-Grabber 소스 준비 실패 · 종료 코드 $rc"
+            return 1
+        fi
+    fi
     if [[ ! -r $script ]]; then
         grabber_failure='실행 파일을 찾을 수 없습니다.'
         printf 'Log-Grabber script missing: %s\n' "$script" >> "$raw"
@@ -84,7 +96,7 @@ collect_var_log_archive() {
 collect_log_bundle() {
     local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size nvidia=0
     local status=collected summary= attachments='[]' grabber_failure= inventory_ready=0
-    local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz dmesg.log)
+    local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz)
     mkdir -p -- "$run_dir/attachments"
     work=$(mktemp -d -- "$run_dir/.log-collection.XXXXXXXX")
     : > "$run_dir/$raw"
@@ -116,19 +128,34 @@ collect_log_bundle() {
         summary+=$'\n/var/log 수집 오류 또는 경고 · 원본 확인'
     fi
     if has_accelerator nvidia; then nvidia=1; fi
-    if collect_inspection_diagnostics "$run_dir" "$nvidia" 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
-        summary+=$'\n''커널 진단 로그 수집 완료'
-        if (( nvidia )); then
-            if [[ -f $run_dir/nvidia-bug-report.log.gz ]]; then
-                files+=(nvidia-bug-report.log.gz)
-            else
-                files+=(nvidia-bug-report.log)
-            fi
-        fi
+    if collect_inspection_diagnostics "$work" "$nvidia" 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
+        summary+=$'\n커널 진단 로그 수집 완료'
     else
         status=error
-        summary+=$'\n''커널 또는 NVIDIA 진단 수집 오류 · 원본 확인'
+        summary+=$'\n커널 또는 NVIDIA 진단 수집 오류 · 원본 확인'
     fi
+    if run_command 30 "$work/ipmi-sel.log" "$work/ipmi-sel.stderr" ipmitool sel elist; then
+        summary+=$'\nIPMI SEL 원본 수집 완료'
+    else
+        status=error
+        summary+=$'\nIPMI SEL 원본 수집 오류 · 원본 확인'
+        cat "$work/ipmi-sel.stderr" >> "$run_dir/$raw"
+        rm -f -- "$work/ipmi-sel.log"
+    fi
+    if [[ -f $work/nvidia-bug-report.log ]] &&
+        ! gzip -f -- "$work/nvidia-bug-report.log" 2>> "$run_dir/$raw"; then
+        status=error
+        summary+=$'\nNVIDIA 버그 리포트 압축 오류 · 원본 확인'
+    fi
+    for name in dmesg.log nvidia-bug-report.log.gz nvidia-bug-report.log ipmi-sel.log; do
+        [[ -f $work/$name ]] || continue
+        if mv -fT -- "$work/$name" "$run_dir/attachments/$name" 2>> "$run_dir/$raw"; then
+            files+=("attachments/$name")
+        else
+            status=error
+            summary+=$'\n'"첨부 저장 실패: $name"
+        fi
+    done
 
     for path in "${files[@]}"; do
         [[ -f $run_dir/$path ]] || continue
@@ -143,7 +170,7 @@ collect_log_bundle() {
             '. + [{path:$path, filename:$name, media_type:$type, size_bytes:$size}]' <<< "$attachments")
     done
     # Delete only this run's temporary collection files, including invalid archives.
-    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,os-package-keys,var-log.stdout,var-log.stderr,var-log.tar.gz}
+    rm -f -- "$work"/{grabber.stdout,grabber.stderr,grabber.contents,log-grabber.tar.gz,installed-packages.tsv,packages.stderr,os-package-keys,var-log.stdout,var-log.stderr,var-log.tar.gz,grabber-setup.stdout,grabber-setup.stderr,dmesg.log,nvidia-bug-report.log.gz,nvidia-bug-report.log,ipmi-sel.log,ipmi-sel.stderr}
     rmdir -- "$work" 2>/dev/null || :
     printf '\n%s\n' "$summary" >&2
     write_result "$id" "$status" "$summary" "$raw" '' "$attachments"

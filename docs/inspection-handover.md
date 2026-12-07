@@ -32,7 +32,7 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 
 `EXIT 3` 또는 `awaiting_reboot`가 표시되면 설치가 끝났고 재부팅을 기다리는 상태다. 준비 로그에 모듈 변경이나 GRUB 미반영 같은 사유가 기록된다. 관리자가 재부팅한 후 같은 `start` 명령을 다시 실행하면 해당 실행 폴더에서 이어서 진행한다. 경로를 지정해 재개하려면 `sudo bash run-inspection.sh resume <manifest.json 경로>`를 사용한다.
 
-설치·장비 수집·시험·최종 로그를 나눠 확인할 때는 다음과 같이 실행한다. `prepare`가 재부팅을 요구하면 재부팅한 뒤 다음 단계로 진행한다.
+설치·장비 수집·시험·최종 로그를 나눠 확인할 때는 다음과 같이 실행한다. 소프트웨어 `step tests`는 시험 뒤 진단 첨부도 생성한다. `step logs`는 최종 이벤트 로그와 첨부를 다시 수집한다. `prepare`가 재부팅을 요구하면 재부팅한 뒤 다음 단계로 진행한다.
 
 ~~~bash
 bash run-inspection.sh step prepare --sn SN001 --inspection-type software --release-type new
@@ -105,7 +105,7 @@ build/                            공용 소스, 바이너리, 가상환경
 | BIOS·GRUB·전원·업데이트 | `software/18_timezone.log`부터 `24_persistence.log`. BIOS 메뉴에서만 확인 가능한 설정은 BIOS 화면을 캡처한다. |
 | 버닝·유휴 온도·NCCL | `software/25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log`. 센서별 유휴 CSV는 `idle-temperatures/`에 기록된다. |
 | OS·주요 버전·추가 패키지 | `software/33_system_versions.log`, `34_additional_packages.log`. 전체 패키지와 버전은 `software/attachments/installed-packages.tsv`에서 확인한다. |
-| OS·IPMI 이벤트와 원본 첨부 | `software/29_raid_events.log`부터 `32_log_bundle.log`. `attachments/log-grabber.tar.gz`, `attachments/var-log.tar.gz`, `dmesg.log`, NVIDIA 장비의 버그 리포트를 확인한다. |
+| OS·IPMI 이벤트와 원본 첨부 | `software/29_raid_events.log`부터 `32_log_bundle.log`. `attachments/`에서 `log-grabber.tar.gz`, `var-log.tar.gz`, `dmesg.log`, `ipmi-sel.log`, NVIDIA 장비의 `nvidia-bug-report.log.gz`를 확인한다. |
 | 앱 연동과 HW·SW 대조 | `hardware/hw/serials.csv`, `hardware/hw/inspect.log`, `hardware/gpu/`, `cross-check.json`. 기존 앱이 사용하는 `functest_*/` 링크도 지원한다. |
 
 예를 들어 GPU 화면을 캡처할 때는 `cat result/inspection_SN001/software/08_gpu.log`를 실행한다. 화면에 표시된 검수 시각을 확인하고, 테스트 SSD 환경은 로그 맨 위의 환경 표시를 확인한다. 전체 로그 아카이브에는 호스트명, 네트워크 주소, 계정명 등 시스템 정보가 들어갈 수 있으므로 공유 전에 첨부 범위를 확인한다.

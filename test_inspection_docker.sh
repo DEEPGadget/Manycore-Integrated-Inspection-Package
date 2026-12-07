@@ -427,8 +427,10 @@ test "$attachment" = attachments/log-grabber.tar.gz
 test "$(tar -tzf "$run_dir/$attachment")" = system.log
 grep -q 'archive ready' "$run_dir/raw/32_log_bundle.log"
 jq -e '.items["32_log_bundle"].attachments | map(.filename) ==
-    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","nvidia-bug-report.log.gz"]' "$manifest"
-gzip -t "$run_dir/nvidia-bug-report.log.gz"
+    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","nvidia-bug-report.log.gz","ipmi-sel.log"]' "$manifest"
+gzip -t "$run_dir/attachments/nvidia-bug-report.log.gz"
+test -f "$run_dir/attachments/dmesg.log"
+test -f "$run_dir/attachments/ipmi-sel.log"
 grep -Eq '^jq[[:space:]]+[^[:space:]]+' "$run_dir/attachments/installed-packages.tsv"
 packages=$(dpkg-query -W -f='${db:Status-Status}\n' | grep -cx installed)
 test "$(wc -l < "$run_dir/attachments/installed-packages.tsv")" -eq "$((packages+2))"
@@ -479,6 +481,9 @@ CUDA_VISIBLE_DEVICES=0 bash /work/inspection-lib/stress-tests.sh --burning gpu-o
     --burn-seconds 3 --idle-seconds 0 --serial NATIVE-GPU --output "$base/native-tests" --setup-workdir "$base/setup-ok"
 native=$(dirname "$base/native-tests"/inspection_NATIVE-GPU/raw/*/manifest.json)
 jq -e '.steps.tests.status=="completed" and .items["25_burnin"].status=="collected"' "$native/manifest.json"
+for file in log-grabber.tar.gz dmesg.log ipmi-sel.log nvidia-bug-report.log.gz; do
+    test -f "$native/attachments/$file"
+done
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$native/25_burnin.log"
 test "$(wc -l < "$native/burnin/gadget-burn.csv")" -eq 2
 test ! -e "$native/burnin/cpu.log"
