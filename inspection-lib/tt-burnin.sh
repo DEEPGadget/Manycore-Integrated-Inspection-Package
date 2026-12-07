@@ -115,7 +115,21 @@ record_tt_burnin() {
         if [[ -f $run_dir/$raw ]]; then mv -- "$run_dir/$raw" "$previous/burn.terminal.log" || return; fi
     fi
     mkdir -- "$work"
-    if executable=$(tt_burnin_executable); then
+    exec {device_lock}> /run/lock/manycore-tenstorrent.lock
+    if ! flock -xn "$device_lock"; then
+        status=error
+        report='다른 Tenstorrent 버닝 또는 펌웨어 업데이트가 실행 중입니다.'
+        printf '%s\n' "$report" > "$run_dir/$raw"
+    elif ! executable=$(tt_burnin_executable); then
+        status=error
+        report='TT-Burnin이 준비되지 않았습니다. setup/install-tt-burnin.sh를 실행하세요.'
+        printf '%s\n' "$report" > "$run_dir/$raw"
+    elif ! timeout -k 5 30 bash "$script_dir/inspection-lib/accelerators.sh" tenstorrent \
+        > "$work/device-info.log" 2>&1; then
+        status=error
+        report='TT-SMI가 Tenstorrent 보드를 인식하지 못해 버닝을 시작하지 않았습니다.'
+        cp -- "$work/device-info.log" "$run_dir/$raw"
+    else
         idle_platform_temperatures | awk -F '\t' '$1=="NPU" && $2~/^tenstorrent\// {print}' > "$work/idle.tsv" || :
         tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "${gpu_temp_limit:-75}" &
         pid=$!
