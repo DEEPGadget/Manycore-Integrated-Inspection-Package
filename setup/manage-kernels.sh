@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
+source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/version-menu.sh"
 
 kernel_pattern='^([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-([a-zA-Z][a-zA-Z0-9.+-]*)$'
 grub_cfg=/boot/grub/grub.cfg
@@ -12,11 +13,12 @@ usage() {
 Ubuntu 커널 관리
   bash setup/manage-kernels.sh                      대화형 메뉴
   bash setup/manage-kernels.sh list                 설치된 커널 표시
-  sudo bash setup/manage-kernels.sh install VERSION    저장소에서 지정 버전 설치
-  sudo bash setup/manage-kernels.sh boot VERSION       다음 부팅에만 사용할 커널 선택
-  sudo bash setup/manage-kernels.sh remove VERSION [--dry-run|--yes]
+  sudo bash setup/manage-kernels.sh install [VERSION]  저장소에서 선택한 버전 설치
+  sudo bash setup/manage-kernels.sh boot [VERSION]     다음 부팅에만 사용할 커널 선택
+  sudo bash setup/manage-kernels.sh remove [VERSION] [--dry-run|--yes]
   sudo bash setup/manage-kernels.sh cleanup [--dry-run|--yes]
 
+VERSION을 생략하면 대화형 터미널에서 ↑/↓, Enter로 선택합니다. q는 취소입니다.
 VERSION은 6.8.0-100-generic처럼 uname -r 형식으로 지정합니다.
 일괄 정리는 실행 중인 커널만 보관합니다.
 삭제 전 실제 APT 삭제 계획을 확인할 수 있습니다.
@@ -56,10 +58,33 @@ apt_candidate() {
     apt-cache policy "$1" | awk '/^[[:space:]]*Candidate:/ && $2!="(none)" {found=1} END{exit !found}'
 }
 
+available_kernels() {
+    local names package release
+    local -a candidates=()
+    names=$(apt-cache pkgnames linux-image-) || return
+    while IFS= read -r package; do
+        [[ $package == linux-image-* && $package != *-dbgsym ]] || continue
+        release=${package#linux-image-}
+        if [[ $release =~ $kernel_pattern ]]; then
+            candidates+=("$package" "linux-modules-$release" "linux-headers-$release")
+        fi
+    done <<< "$names"
+    (( ${#candidates[@]} )) || return 0
+    apt-cache policy "${candidates[@]}" | awk '
+        /^[^[:space:]].*:$/ {name=$0; sub(/:$/, "", name); sub(/:[^:]+$/, "", name)}
+        $1=="Candidate:" && $2!="(none)" {available[name]=1}
+        END {
+            for (name in available) if (name ~ /^linux-image-/) {
+                release=substr(name,13)
+                if (("linux-modules-" release) in available && ("linux-headers-" release) in available)
+                    print release
+            }
+        }' | sort -Vru
+}
+
 install_kernel() {
     local release=$1 extra="linux-modules-extra-$1"
     local -a packages=("linux-image-$release" "linux-modules-$release" "linux-headers-$release")
-    apt-get -o APT::Update::Error-Mode=any update
     local package
     for package in "${packages[@]}"; do
         apt_candidate "$package" || die "설정된 Ubuntu 저장소에서 패키지를 찾을 수 없습니다. $package"
@@ -174,39 +199,43 @@ purge_kernels() {
 
 kernel_menu() {
     [[ -t 0 ]] || { usage; return 2; }
-    local choice release
+    local choice
     list_kernels "$running" "${kernels[@]}"
     printf '\n1) 설치\n2) 버전 지정 삭제\n3) 미사용 버전 일괄 삭제\n4) 다음 부팅 커널 선택\n0) 종료\n'
     read -r -p '선택 ' choice || return 0
     case "$choice" in
-        1|2|4)
-            read -r -p '커널 버전 ' release || return 0
-            case "$choice" in
-                1) main install "$release" ;;
-                2) main remove "$release" ;;
-                4) main boot "$release" ;;
-            esac ;;
+        1) main install ;;
+        2) main remove ;;
         3) main cleanup ;;
+        4) main boot ;;
         0) return 0 ;;
         *) die '메뉴 번호를 확인하세요.' ;;
     esac
 }
 
 main() {
-    local command=${1:-menu} release= confirmation= running candidate
-    local -a kernels=()
+    local command=${1:-menu} release= confirmation= running candidate listing
+    local -a kernels=() choices=()
     case "$command" in
         --help|-h) usage; return 0 ;;
         menu) (( $# <= 1 )) || die '인자를 확인하세요.' ;;
         list) (( $# == 1 )) || die 'list에는 별도 인자가 없습니다.' ;;
         install|boot|remove)
             release=${2:-}
-            [[ $release =~ $kernel_pattern ]] || die 'uname -r 형식의 전체 커널 버전을 지정하세요.'
             if [[ $command == remove ]]; then
-                (( $# <= 3 )) || die '인자를 확인하세요.'
+                (( $#<=3 )) || die '인자를 확인하세요.'
                 confirmation=${3:-}
+                if (( $#==2 )) && [[ $release == --dry-run || $release == --yes ]]; then
+                    confirmation=$release
+                    release=
+                fi
             else
-                (( $# == 2 )) || die '인자를 확인하세요.'
+                (( $#<=2 )) || die '인자를 확인하세요.'
+            fi
+            if [[ -n $release ]]; then
+                [[ $release =~ $kernel_pattern ]] || die 'uname -r 형식의 전체 커널 버전을 지정하세요.'
+            elif [[ ! -t 0 ]]; then
+                die '대화형 터미널에서 버전을 선택하거나 명령에 VERSION을 지정하세요.'
             fi ;;
         cleanup) (( $# <= 2 )) || die '인자를 확인하세요.'; confirmation=${2:-} ;;
         *) usage >&2; return 2 ;;
@@ -227,8 +256,31 @@ main() {
     local lock
     exec {lock}> /run/lock/manycore-kernel-manager.lock
     flock -n "$lock" || die '다른 커널 관리 작업이 진행 중입니다.'
-    if [[ $command == install ]]; then install_kernel "$release"; return; fi
+    if [[ $command == install ]]; then
+        apt-get -o APT::Update::Error-Mode=any update
+        if [[ -z $release ]]; then
+            listing=$(available_kernels) || die '저장소에서 커널 버전을 조회할 수 없습니다.'
+            [[ -n $listing ]] || die '저장소에서 설치할 수 있는 커널을 찾을 수 없습니다.'
+            mapfile -t choices <<< "$listing"
+            release=$(choose_version '설치할 Ubuntu 커널' "${choices[@]}") || return 0
+        fi
+        install_kernel "$release"
+        return
+    fi
     mapfile -t kernels < <(installed_kernel_packages | installed_kernels)
+    if [[ $command != cleanup && -z $release ]]; then
+        local prompt='다음 부팅에 사용할 커널'
+        for candidate in "${kernels[@]}"; do
+            if [[ $command != remove || $candidate != "$running" ]]; then choices+=("$candidate"); fi
+        done
+        if [[ $command == remove ]]; then
+            prompt='삭제할 커널'
+            if (( ! ${#choices[@]} )); then printf '삭제할 미사용 커널이 없습니다.\n'; return 0; fi
+        fi
+        (( ${#choices[@]} )) || die '설치된 커널을 찾을 수 없습니다.'
+        mapfile -t choices < <(printf '%s\n' "${choices[@]}" | sort -Vr)
+        release=$(choose_version "$prompt" "${choices[@]}") || return 0
+    fi
     if [[ $command != cleanup ]]; then
         for candidate in "${kernels[@]}"; do
             if [[ $candidate == "$release" ]]; then break; fi
