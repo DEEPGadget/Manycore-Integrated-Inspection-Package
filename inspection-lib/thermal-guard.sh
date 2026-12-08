@@ -60,8 +60,8 @@ thermal_watch() {
             ' <<< "$sample")
             if [[ -n $hottest ]]; then printf '[버닝] CPU 온도 · %s\n' "$hottest" >&2 || :; fi
         fi
-        if [[ -f $work/temperatures.csv && ( $sensor == CPU || $sensor == GPU ) ]]; then
-            # Serialize CPU and GPU batches while keeping complete samples readable during a burn.
+        if [[ -f $work/temperatures.csv && ( $sensor == CPU || $sensor == GPU || $sensor == RNGD ) ]]; then
+            # Serialize sensor batches while keeping complete samples readable during a burn.
             if ! (
                 flock -x -w 2 9 &&
                     awk -F '\t' -v time="$(timestamp)" -v source="$sensor" '

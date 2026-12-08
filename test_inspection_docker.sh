@@ -430,7 +430,10 @@ test "$attachment" = attachments/log-grabber.tar.gz
 test "$(tar -tzf "$run_dir/$attachment")" = system.log
 grep -q 'archive ready' "$run_dir/raw/32_log_bundle.log"
 jq -e '.items["32_log_bundle"].attachments | map(.filename) ==
-    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","ipmi-sel.log","nvidia-bug-report.log.gz"]' "$manifest"
+    ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","ipmi-sel.log","nvidia-bug-report.log.gz",
+     "burnin-temperatures.csv","burnin-dimm-temperatures.tsv"]' "$manifest"
+cmp "$run_dir/burnin/temperatures.csv" "$run_dir/attachments/burnin-temperatures.csv"
+cmp "$run_dir/burnin/dimm-temperatures.tsv" "$run_dir/attachments/burnin-dimm-temperatures.tsv"
 gzip -t "$run_dir/attachments/nvidia-bug-report.log.gz"
 test -f "$run_dir/attachments/dmesg.log"
 test -f "$run_dir/attachments/ipmi-sel.log"

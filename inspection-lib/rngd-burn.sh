@@ -105,6 +105,7 @@ record_rngd_burn() {
         printf 'RNGD 버닝 시작 · %s초 · %s\n' "$burn_seconds" "$work/burn.log" >&2
         tail -q --pid="$pid" -n +1 -f -- "$work/burn.log" "$work/burn.stderr" >&2 &
         viewer=$!
+        printf 'measured_at,source,sensor,temperature_c\n' > "$work/temperatures.csv"
         start_thermal_guard "$work" RNGD "$pid"
         wait_for_burn_process "$pid" || status=error
         wait "$viewer" || :

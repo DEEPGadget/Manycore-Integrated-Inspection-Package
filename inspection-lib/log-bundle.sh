@@ -179,6 +179,21 @@ collect_log_bundle() {
         fi
     done
 
+    for path in burnin/temperatures.csv burnin/dimm-temperatures.tsv \
+        burnin-rngd/temperatures.csv burnin-tt/temperatures.tsv; do
+        [[ -f $run_dir/$path && ! -L $run_dir/$path ]] || continue
+        if ! awk 'NR>1 && NF {sample=1; exit} END {exit !sample}' "$run_dir/$path"; then continue; fi
+        name="${path%/*}-${path##*/}"
+        if cp -- "$run_dir/$path" "$work/$name" 2>> "$run_dir/$raw" &&
+            mv -fT -- "$work/$name" "$run_dir/attachments/$name" 2>> "$run_dir/$raw"; then
+            files+=("attachments/$name")
+        else
+            status=error
+            summary+=$'\n'"온도표 첨부 저장 실패: $name"
+            rm -f -- "$work/$name"
+        fi
+    done
+
     for path in "${files[@]}"; do
         [[ -f $run_dir/$path ]] || continue
         name=${path##*/}
@@ -186,6 +201,7 @@ collect_log_bundle() {
         size=$(stat -c %s -- "$run_dir/$path")
         mime=application/gzip
         if [[ $name == *.tsv ]]; then mime=text/tab-separated-values; fi
+        if [[ $name == *.csv ]]; then mime=text/csv; fi
         if [[ $name == *.log ]]; then mime=text/plain; fi
         summary+=$'\n'"첨부: $path ($size bytes)"
         attachments=$(jq -c --arg path "$path" --arg name "$name" --arg type "$mime" --argjson size "$size" \
