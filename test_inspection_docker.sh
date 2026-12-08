@@ -522,7 +522,15 @@ for attempt in 1 2; do
     test -f "$logs_case/software/attachments/log-grabber.tar.gz"
     jq -e '.stage=="step_complete" and .steps.logs.status=="completed" and (.steps.tests==null)' \
         "$logs_case/software/manifest.json"
+    test ! -e "$logs_case/software/attachments/burnin-temperatures.csv"
+    if [ "$attempt" = 1 ]; then
+        mkdir "$logs_case/software/burnin"
+        printf 'measured_at,source,sensor,temperature_c\nfixture,CPU,Tctl,48\n' \
+            > "$logs_case/software/burnin/temperatures.csv"
+        printf 'existing temperature attachment\n' > "$logs_case/software/attachments/burnin-dimm-temperatures.tsv"
+    fi
 done
+grep -Fxq 'existing temperature attachment' "$logs_case/software/attachments/burnin-dimm-temperatures.tsv"
 
 mv "$base/bin/nvidia-smi" "$base/nvidia-smi.saved"
 bash /work/run-inspection.sh collect --case-id docker-basic --serial NO-GPU --os-context test --output "$base/basic"

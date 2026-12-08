@@ -32,7 +32,7 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 
 `EXIT 3` 또는 `awaiting_reboot`가 표시되면 설치가 끝났고 재부팅을 기다리는 상태다. 준비 로그에 모듈 변경이나 GRUB 미반영 같은 사유가 기록된다. 관리자가 재부팅한 후 같은 `start` 명령을 다시 실행하면 해당 실행 폴더에서 이어서 진행한다. 경로를 지정해 재개하려면 `sudo bash run-inspection.sh resume <manifest.json 경로>`를 사용한다.
 
-설치·장비 수집·시험·최종 로그를 나눠 확인할 때는 다음과 같이 실행한다. 소프트웨어 `step tests`는 시험 뒤 진단 첨부도 생성한다. `step logs`는 진단 첨부를 다시 수집한다. `dmesg`와 IPMI SEL은 수집 시점에 조회되는 전체 로그를 저장한다. `prepare`가 재부팅을 요구하면 재부팅한 뒤 다음 단계로 진행한다.
+설치·장비 수집·시험·최종 로그를 나눠 확인할 때는 다음과 같이 실행한다. 소프트웨어 `step tests`는 시험 뒤 진단 첨부도 생성한다. `step logs`는 진단 로그를 다시 수집하며 기존 온도 첨부는 그대로 유지한다. 통합 온도 CSV는 부하 시험 단계에서 생성한다. `dmesg`와 IPMI SEL은 수집 시점에 조회되는 전체 로그를 저장한다. `prepare`가 재부팅을 요구하면 재부팅한 뒤 다음 단계로 진행한다.
 
 ~~~bash
 bash run-inspection.sh step prepare --sn SN001 --inspection-type software --release-type new

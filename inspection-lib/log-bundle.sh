@@ -112,90 +112,6 @@ collect_event_attachment() {
     fi
 }
 
-write_burnin_temperature_csv() {
-    local file before=
-    local -a inputs=()
-    for file in "$run_dir"/burnin/{cpu-idle.log,gpu-idle.csv,temperatures.csv,dimm-temperatures.tsv} \
-        "$run_dir"/burnin-rngd/{idle.log,temperatures.csv} "$run_dir"/burnin-tt/{idle.tsv,temperatures.tsv,temperatures.csv} \
-        "$run_dir"/idle-temperatures/*.csv; do
-        if [[ -f $file && ! -L $file ]]; then inputs+=("$file"); fi
-    done
-    (( ${#inputs[@]} )) || return 0
-    if [[ -r $run_dir/burnin/idle-measured-at.txt ]]; then before=$(<"$run_dir/burnin/idle-measured-at.txt"); fi
-    LC_ALL=C awk -v before="$before" '
-        BEGIN {print "phase,measured_at,elapsed_seconds,category,device,sensor,temperature_c,source"}
-        function trim(s) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s}
-        function csv(s, quote) {
-            quote=sprintf("%c",34)
-            if (s ~ /[",]/) {gsub(/"/, quote quote, s); return quote s quote}
-            return s
-        }
-        function emit(phase,time,elapsed,category,device,sensor,temp,source) {
-            temp=trim(temp)
-            if (temp ~ /^[+-]?[0-9]+(\.[0-9]+)?$/)
-                print csv(phase) "," csv(time) "," csv(elapsed) "," csv(category) "," csv(device) "," csv(sensor) "," temp "," csv(source)
-        }
-        FNR==1 {
-            FS=(FILENAME ~ /\.tsv$/ ? "\t" : ",")
-            wide=0
-            if (FILENAME ~ /\/temperatures\.csv$/ && $0 ~ /^timestamp,/) {
-                wide=1
-                cols=split($0,headers,",")
-            }
-        }
-        FILENAME ~ /\/cpu-idle\.log$/ {
-            if ($0 ~ /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/) {
-                split($0, reading, ":")
-                if (match(trim(reading[2]), /^[+-]?[0-9]+(\.[0-9]+)?/))
-                    emit("before",before,"","CPU","",reading[1],substr(trim(reading[2]),RSTART,RLENGTH),"sensors")
-            }
-            next
-        }
-        FILENAME ~ /\/gpu-idle\.csv$/ {
-            if (NF==2) emit("before",before,"","GPU","GPU " trim($1),"Core",$2,"nvidia-smi")
-            next
-        }
-        FILENAME ~ /burnin-rngd\/idle\.log$/ {
-            split($0, reading, "|")
-            if (tolower(trim(reading[2]))=="rngd" && match(trim(reading[5]), /^[+-]?[0-9]+(\.[0-9]+)?/))
-                emit("before","","","NPU",trim(reading[3]),"Core",substr(trim(reading[5]),RSTART,RLENGTH),"furiosa-smi")
-            next
-        }
-        FILENAME ~ /burnin-tt\/idle\.tsv$/ {
-            split($0, reading, "\t")
-            if (reading[1]=="NPU") emit("before","","","NPU",reading[2],reading[3],reading[4],reading[6])
-            next
-        }
-        FNR==1 {next}
-        FILENAME ~ /\/idle-temperatures\// {
-            if (NF==8) emit("after",$1,$2,$3,$4,$5,$6,$8)
-            next
-        }
-        FILENAME ~ /\/dimm-temperatures\.tsv$/ {
-            if (NF==4) emit(($2=="idle" ? "before" : $2),$1,"","DIMM","BMC",$3,$4,"IPMI")
-            next
-        }
-        FILENAME ~ /burnin-tt\/temperatures\.tsv$/ {
-            if (NF==4) emit("load",$1,"","NPU","Tenstorrent chip " $2,"Core",$3,"TT-Burnin")
-            next
-        }
-        wide && NF==cols {
-            elapsed=($1 ~ /^[0-9]+(\.[0-9]+)?$/ ? $1 : "")
-            for (i=2; i<=cols; i++) {
-                if (headers[i] !~ /^(CPU|GPU|[Nn][Vv][Mm][Ee]).*\(C\)$/) continue
-                category=(headers[i] ~ /^CPU/ ? "CPU" : (headers[i] ~ /^GPU/ ? "GPU" : "NVMe"))
-                sensor=headers[i]; sub(/\(C\)$/, "", sensor)
-                emit("load",(elapsed=="" ? $1 : ""),elapsed,category,"",sensor,$i,"gadget-burn")
-            }
-            next
-        }
-        !wide && NF==4 {
-            if ($2=="RNGD") emit("load",$1,"","NPU",$3,"Core",$4,"furiosa-smi")
-            else emit("load",$1,"",$2,"",$3,$4,($2=="CPU" ? "sensors" : "nvidia-smi"))
-        }
-    ' "${inputs[@]}"
-}
-
 collect_log_bundle() {
     local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size
     local status=collected summary= attachments='[]' grabber_failure= inventory_ready=0
@@ -263,24 +179,13 @@ collect_log_bundle() {
         fi
     done
 
-    name=burnin-temperatures.csv
-    if write_burnin_temperature_csv > "$work/$name" 2>> "$run_dir/$raw" &&
-        { [[ $(wc -l < "$work/$name") -le 1 ]] ||
-          mv -fT -- "$work/$name" "$run_dir/attachments/$name" 2>> "$run_dir/$raw"; }; then
-        if [[ ! -e $work/$name ]]; then
-            files+=("attachments/$name")
-            rm -f -- "$run_dir/attachments/"{burnin-dimm-temperatures.tsv,burnin-rngd-temperatures.csv,burnin-tt-temperatures.tsv}
-        fi
-    else
-        status=error
-        summary+=$'\n온도표 첨부 저장 실패 · 원본 확인'
-    fi
-    rm -f -- "$work/$name"
+    files+=(attachments/burnin-temperatures.csv attachments/burnin-dimm-temperatures.tsv
+        attachments/burnin-rngd-temperatures.csv attachments/burnin-tt-temperatures.tsv)
 
     for path in "${files[@]}"; do
         [[ -f $run_dir/$path ]] || continue
         name=${path##*/}
-        chmod 640 -- "$run_dir/$path"
+        if [[ $name != burnin-* ]]; then chmod 640 -- "$run_dir/$path"; fi
         size=$(stat -c %s -- "$run_dir/$path")
         mime=application/gzip
         if [[ $name == *.tsv ]]; then mime=text/tab-separated-values; fi
