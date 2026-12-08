@@ -265,6 +265,7 @@ run_burnin() {
         return 0
     fi
 
+    timestamp > "$work/load-started-at.txt"
     printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
     if (( nvidia )); then
         # Keep timeout as the tracked workload PID and drain the log before reading it.
@@ -437,27 +438,79 @@ record_idle_cooldown() {
 }
 
 write_burnin_temperature_csv() {
-    local file before=
+    local file before= load_start= rngd_before= tt_before=
     local -a inputs=()
-    for file in "$run_dir"/burnin/{cpu-idle.log,gpu-idle.csv,temperatures.csv,dimm-temperatures.tsv} \
+    for file in "$run_dir"/burnin/{cpu-idle.log,gpu-idle.csv,gadget-burn.csv,temperatures.csv,dimm-temperatures.tsv,dimm-ipmi-idle.txt,dimm-ipmi-load.txt} \
         "$run_dir"/burnin-rngd/{idle.log,temperatures.csv} "$run_dir"/burnin-tt/{idle.tsv,temperatures.tsv,temperatures.csv} \
         "$run_dir"/idle-temperatures/*.csv; do
         if [[ -f $file && ! -L $file ]]; then inputs+=("$file"); fi
     done
     (( ${#inputs[@]} )) || return 0
     if [[ -r $run_dir/burnin/idle-measured-at.txt ]]; then before=$(<"$run_dir/burnin/idle-measured-at.txt"); fi
-    LC_ALL=C awk -v before="$before" '
-        BEGIN {print "phase,measured_at,elapsed_seconds,category,device,sensor,temperature_c,source"}
+    if [[ -r $run_dir/burnin/load-started-at.txt ]]; then load_start=$(<"$run_dir/burnin/load-started-at.txt"); fi
+    if [[ -r $run_dir/burnin-rngd/idle-measured-at.txt ]]; then rngd_before=$(<"$run_dir/burnin-rngd/idle-measured-at.txt"); fi
+    if [[ -r $run_dir/burnin-tt/idle-measured-at.txt ]]; then tt_before=$(<"$run_dir/burnin-tt/idle-measured-at.txt"); fi
+    LC_ALL=C awk -v before="$before" -v load_start="$load_start" -v rngd_before="$rngd_before" -v tt_before="$tt_before" '
         function trim(s) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s}
         function csv(s, quote) {
             quote=sprintf("%c",34)
             if (s ~ /[",]/) {gsub(/"/, quote quote, s); return quote s quote}
             return s
         }
-        function emit(phase,time,elapsed,category,device,sensor,temp,source) {
+        function epoch(time, parts) {
+            split(substr(time,1,19),parts,/[-T: ]/)
+            return mktime(parts[1] " " parts[2] " " parts[3] " " parts[4] " " parts[5] " " parts[6])
+        }
+        function emit(time,elapsed,category,device,sensor,temp, label,key,rank,parts) {
             temp=trim(temp)
-            if (temp ~ /^[+-]?[0-9]+(\.[0-9]+)?$/)
-                print csv(phase) "," csv(time) "," csv(elapsed) "," csv(category) "," csv(device) "," csv(sensor) "," temp "," csv(source)
+            if (temp !~ /^[+-]?[0-9]+(\.[0-9]+)?$/) return
+            if (time=="") {
+                if (elapsed=="" || load_start=="") return
+                time=strftime("%Y-%m-%d %H:%M:%S",epoch(load_start)+elapsed)
+            }
+            if (time !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ]/) return
+            time=substr(time,1,19)
+            sub(/T/," ",time)
+            sub(/^\+/,"",temp)
+            rank=5
+            if (category=="NVMe") rank=1
+            if (category=="GPU" && (device ~ /^GPU ?[0-9]+$/ || sensor ~ /^GPU ?[0-9]+$/)) {
+                label=(device=="" ? sensor : device)
+                gsub(/ /,"",label)
+                if (sensor=="Junction") label=label " Junction"
+                rank=2
+            } else if (category=="CPU" && (sensor=="Tctl" || sensor ~ /^(CPU[0-9]+_Tctl|Package id [0-9]+)$/)) {
+                split(sensor,parts,/[^0-9]+/)
+                label="CPU Package" (parts[2]+1)
+                rank=3
+            } else {
+                label=(device=="" ? sensor : device " " sensor)
+                if (category=="DIMM") rank=4
+            }
+            if (label !~ /[Tt]emp$/) label=label " Temp"
+            label=label (label ~ /[Tt]emp$/ && rank<=3 ? "(C)" : " (C)")
+            if (!(label in columns)) {
+                columns[label]=1
+                ordered[rank,++count[rank]]=label
+            }
+            times[time]=1
+            key=time SUBSEP label
+            if (!(key in values)) values[key]=temp
+        }
+        FILENAME ~ /\/gadget-burn\.csv$/ {
+            if ($0 ~ /^#/ || $0=="") next
+            # The quoted GPU name can contain commas. It does not contain temperature values.
+            row=$0
+            sub(/"([^"]|"")*"/,"",row)
+            split(row,reading,",")
+            if (reading[1]=="timestamp") {
+                for (i in reading) gadget[reading[i]]=i
+            } else if ("gpu_id" in gadget && "temp_edge_c" in gadget) {
+                device="GPU " reading[gadget["gpu_id"]]
+                emit(reading[1],"","GPU",device,"Edge",reading[gadget["temp_edge_c"]])
+                if ("temp_junction_c" in gadget) emit(reading[1],"","GPU",device,"Junction",reading[gadget["temp_junction_c"]])
+            }
+            next
         }
         FNR==1 {
             FS=(FILENAME ~ /\.tsv$/ ? "\t" : ",")
@@ -468,39 +521,55 @@ write_burnin_temperature_csv() {
             }
         }
         FILENAME ~ /\/cpu-idle\.log$/ {
-            if ($0 ~ /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/) {
+            if ($0 ~ /^[^[:space:]:]+$/) chip=$0
+            else if ($0 ~ /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/ ||
+                $0 ~ /^[^[:space:]:][^:]*:[[:space:]]+[+-]?[0-9]+(\.[0-9]+)?[[:space:]]*(°)?C([[:space:]]|$)/) {
                 split($0, reading, ":")
+                category=(chip ~ /^nvme-/ ? "NVMe" : (chip ~ /^(k10temp|coretemp|zenpower)-/ ||
+                    reading[1] ~ /^(CPU |Tctl|Tdie|Package id |Core )/ ? "CPU" : "System"))
                 if (match(trim(reading[2]), /^[+-]?[0-9]+(\.[0-9]+)?/))
-                    emit("before",before,"","CPU","",reading[1],substr(trim(reading[2]),RSTART,RLENGTH),"sensors")
+                    emit(before,"",category,chip,reading[1],substr(trim(reading[2]),RSTART,RLENGTH))
             }
             next
         }
         FILENAME ~ /\/gpu-idle\.csv$/ {
-            if (NF==2) emit("before",before,"","GPU","GPU " trim($1),"Core",$2,"nvidia-smi")
+            if (NF==2) emit(before,"","GPU","GPU " trim($1),"Core",$2)
             next
         }
         FILENAME ~ /burnin-rngd\/idle\.log$/ {
             split($0, reading, "|")
             if (tolower(trim(reading[2]))=="rngd" && match(trim(reading[5]), /^[+-]?[0-9]+(\.[0-9]+)?/))
-                emit("before","","","NPU",trim(reading[3]),"Core",substr(trim(reading[5]),RSTART,RLENGTH),"furiosa-smi")
+                emit(rngd_before,"","NPU",trim(reading[3]),"Core",substr(trim(reading[5]),RSTART,RLENGTH))
             next
         }
         FILENAME ~ /burnin-tt\/idle\.tsv$/ {
             split($0, reading, "\t")
-            if (reading[1]=="NPU") emit("before","","","NPU",reading[2],reading[3],reading[4],reading[6])
+            if (reading[1]=="NPU") emit(tt_before,"","NPU",reading[2],reading[3],reading[4])
+            next
+        }
+        FILENAME ~ /\/dimm-ipmi-(idle|load)\.txt$/ {
+            split($0,reading,"|")
+            sensor=trim(reading[1])
+            if (tolower(sensor) ~ /dimm/ || trim(reading[3]) !~ /^(degrees? +C|Celsius)$/) next
+            category=(sensor ~ /^CPU/ ? "CPU" : (sensor ~ /^PSU/ ? "PSU" : "System"))
+            at=(FILENAME ~ /idle\.txt$/ ? before : dimm_at["load"])
+            emit(at,"",category,"BMC",sensor,reading[2])
             next
         }
         FNR==1 {next}
         FILENAME ~ /\/idle-temperatures\// {
-            if (NF==8) emit("after",$1,$2,$3,$4,$5,$6,$8)
+            if (NF==8) emit($1,"",$3,$4,$5,$6)
             next
         }
         FILENAME ~ /\/dimm-temperatures\.tsv$/ {
-            if (NF==4) emit(($2=="idle" ? "before" : $2),$1,"","DIMM","BMC",$3,$4,"IPMI")
+            if (NF==4) {
+                dimm_at[$2]=$1
+                emit($1,"","DIMM","BMC",$3,$4)
+            }
             next
         }
         FILENAME ~ /burnin-tt\/temperatures\.tsv$/ {
-            if (NF==4) emit("load",$1,"","NPU","Tenstorrent chip " $2,"Core",$3,"TT-Burnin")
+            if (NF==4) emit($1,"","NPU","Tenstorrent chip " $2,"Core",$3)
             next
         }
         wide && NF==cols {
@@ -509,15 +578,35 @@ write_burnin_temperature_csv() {
                 if (headers[i] !~ /^(CPU|GPU|[Nn][Vv][Mm][Ee]).*\(C\)$/) continue
                 category=(headers[i] ~ /^CPU/ ? "CPU" : (headers[i] ~ /^GPU/ ? "GPU" : "NVMe"))
                 sensor=headers[i]; sub(/\(C\)$/, "", sensor)
-                emit("load",(elapsed=="" ? $1 : ""),elapsed,category,"",sensor,$i,"gadget-burn")
+                emit((elapsed=="" ? $1 : ""),elapsed,category,"",sensor,$i)
             }
             next
         }
         !wide && NF==4 {
-            if ($2=="RNGD") emit("load",$1,"","NPU",$3,"Core",$4,"furiosa-smi")
-            else emit("load",$1,"",$2,"",$3,$4,($2=="CPU" ? "sensors" : "nvidia-smi"))
+            if ($2=="RNGD") emit($1,"","NPU",$3,"Core",$4)
+            else emit($1,"",$2,"",$3,$4)
         }
-    ' "${inputs[@]}"
+        END {
+            header="Timestamp"
+            for (rank=1; rank<=5; rank++) {
+                for (i=1; i<=count[rank]; i++) {
+                    label=ordered[rank,i]
+                    header=header "," csv(label)
+                    layout[++n]=label
+                }
+            }
+            print header
+            for (time in times) {
+                row=time
+                for (i=1; i<=n; i++) row=row "," values[time,layout[i]]
+                print row
+            }
+        }
+    ' "${inputs[@]}" | {
+        IFS= read -r header || return 0
+        printf '%s\n' "$header"
+        LC_ALL=C sort
+    }
 }
 
 publish_burnin_temperatures() (

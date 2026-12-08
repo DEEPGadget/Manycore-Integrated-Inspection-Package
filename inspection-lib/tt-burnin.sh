@@ -130,6 +130,7 @@ record_tt_burnin() {
         report='TT-SMI가 Tenstorrent 보드를 인식하지 못해 버닝을 시작하지 않았습니다.'
         cp -- "$work/device-info.log" "$run_dir/$raw"
     else
+        timestamp > "$work/idle-measured-at.txt"
         idle_platform_temperatures | awk -F '\t' '$1=="NPU" && $2~/^tenstorrent\// {print}' > "$work/idle.tsv" || :
         tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "${gpu_temp_limit:-75}" &
         pid=$!

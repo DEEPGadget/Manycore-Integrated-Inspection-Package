@@ -91,6 +91,7 @@ record_rngd_burn() {
     local rngd_load_pid
     local -a thermal_watchers=()
     mkdir -- "$work"
+    timestamp > "$work/idle-measured-at.txt"
     if ! run_command 30 "$work/idle.log" "$work/idle.stderr" furiosa-smi info ||
         ! grep -iq '| rngd ' "$work/idle.log"; then
         : > "$work/burn.log"

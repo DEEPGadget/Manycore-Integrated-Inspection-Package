@@ -432,8 +432,20 @@ grep -q 'archive ready' "$run_dir/raw/32_log_bundle.log"
 jq -e '.items["32_log_bundle"].attachments | map(.filename) ==
     ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","ipmi-sel.log","nvidia-bug-report.log.gz",
      "burnin-temperatures.csv"]' "$manifest"
-grep -Eq '^load,[^,]+,,CPU,,Tctl,47,sensors$' "$run_dir/attachments/burnin-temperatures.csv"
-grep -Eq '^load,[^,]+,,DIMM,BMC,DIMM A1 Temp,49,IPMI$' "$run_dir/attachments/burnin-temperatures.csv"
+awk -F, '
+    NR==1 {
+        if ($1!="Timestamp") exit 1
+        for (i=2; i<=NF; i++) {
+            if ($i=="CPU Package1 Temp(C)") cpu=i
+            if ($i=="BMC DIMM A1 Temp (C)") dimm=i
+        }
+        width=NF
+        next
+    }
+    NF!=width {exit 1}
+    {if (cpu && $cpu==47) cpu_seen=1; if (dimm && $dimm==49) dimm_seen=1}
+    END {if (!cpu_seen || !dimm_seen) exit 1}
+' "$run_dir/attachments/burnin-temperatures.csv"
 gzip -t "$run_dir/attachments/nvidia-bug-report.log.gz"
 test -f "$run_dir/attachments/dmesg.log"
 test -f "$run_dir/attachments/ipmi-sel.log"
