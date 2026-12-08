@@ -93,6 +93,29 @@ memory_plan_summary() {
         printf '현재 가용 메모리에 맞춰 부하 할당량을 낮췄습니다.\n'
     fi
 }
+gadget_temperature_samples() {
+    local file=$1
+    printf 'measured_at,source,sensor,temperature_c\n'
+    [[ -s $file ]] || return 0
+    LC_ALL=C awk '
+        /^#/ || !NF {next}
+        {
+            row=$0
+            # An escaped, quoted GPU name can contain commas.
+            sub(/"([^"]|"")*"/,"",row)
+            split(row,reading,",")
+            if (reading[1]=="timestamp") {
+                for (i in reading) column[reading[i]]=i
+            } else if ("gpu_id" in column && reading[column["gpu_id"]] ~ /^[0-9]+$/) {
+                gpu="GPU " reading[column["gpu_id"]]
+                edge=reading[column["temp_edge_c"]]
+                junction=reading[column["temp_junction_c"]]
+                if (edge ~ /^[0-9]+(\.[0-9]+)?$/) print reading[1] ",GPU," gpu "," edge
+                if (junction ~ /^[0-9]+(\.[0-9]+)?$/) print reading[1] ",GPU," gpu " Junction," junction
+            }
+        }' "$file"
+}
+
 temperatures() {
     local work=$1 nvidia=$2
     printf '유휴 온도 측정 %s\n' "$(cat "$work/idle-measured-at.txt")"
@@ -102,14 +125,15 @@ temperatures() {
     fi
     printf 'CPU 유휴 (°C)\n'
     awk '/^(Tctl|Package id [0-9]+):/ {print; n++} END {if (!n) print "확인 불가"}' "$work/cpu-idle.log"
-    if [[ ! -s $work/temperatures.csv ]]; then
+    if [[ ! -s $work/temperatures.csv && ! -s $work/gadget-burn.csv ]]; then
         printf '최대 온도: 확인 가능한 CSV 값 없음\n'
         return 1
     fi
     printf '\n부하 중 최대 온도\n시계열: burnin/temperatures.csv\n'
+    if [[ -s $work/gadget-burn.csv ]]; then printf 'GPU 버너 시계열: burnin/gadget-burn.csv\n'; fi
     if [[ -z $burnin ]] || (( ! nvidia )); then
         awk -F, -v nvidia="$nvidia" '
-            NR>1 && NF==4 && $4 ~ /^[0-9]+(\.[0-9]+)?$/ {
+            FNR>1 && NF==4 && $4 ~ /^[+-]?[0-9]+(\.[0-9]+)?$/ {
                 key=$2 " / " $3
                 if (!(key in peak)) order[++count]=key
                 if (!(key in peak) || $4+0>peak[key]) peak[key]=$4+0
@@ -120,7 +144,8 @@ temperatures() {
                 if (!seen["CPU"]) print "CPU 최대 온도: 확인 불가"
                 if (nvidia && !seen["GPU"]) print "GPU 최대 온도: 확인 불가"
                 if (!seen["CPU"] || (nvidia && !seen["GPU"])) exit 1
-            }' "$work/temperatures.csv"
+            }' <(if [[ -r $work/temperatures.csv ]]; then cat -- "$work/temperatures.csv"; fi) \
+                <(if (( nvidia )); then gadget_temperature_samples "$work/gadget-burn.csv"; fi)
         return
     fi
     awk -F, '
@@ -440,12 +465,12 @@ record_idle_cooldown() {
 write_burnin_temperature_csv() {
     local file before= load_start= rngd_before= tt_before=
     local -a inputs=()
-    for file in "$run_dir"/burnin/{cpu-idle.log,gpu-idle.csv,gadget-burn.csv,temperatures.csv,dimm-temperatures.tsv,dimm-ipmi-idle.txt,dimm-ipmi-load.txt} \
+    for file in "$run_dir"/burnin/{cpu-idle.log,gpu-idle.csv,temperatures.csv,dimm-temperatures.tsv,dimm-ipmi-idle.txt,dimm-ipmi-load.txt} \
         "$run_dir"/burnin-rngd/{idle.log,temperatures.csv} "$run_dir"/burnin-tt/{idle.tsv,temperatures.tsv,temperatures.csv} \
         "$run_dir"/idle-temperatures/*.csv; do
         if [[ -f $file && ! -L $file ]]; then inputs+=("$file"); fi
     done
-    (( ${#inputs[@]} )) || return 0
+    if (( ! ${#inputs[@]} )) && [[ ! -s $run_dir/burnin/gadget-burn.csv ]]; then return 0; fi
     if [[ -r $run_dir/burnin/idle-measured-at.txt ]]; then before=$(<"$run_dir/burnin/idle-measured-at.txt"); fi
     if [[ -r $run_dir/burnin/load-started-at.txt ]]; then load_start=$(<"$run_dir/burnin/load-started-at.txt"); fi
     if [[ -r $run_dir/burnin-rngd/idle-measured-at.txt ]]; then rngd_before=$(<"$run_dir/burnin-rngd/idle-measured-at.txt"); fi
@@ -474,9 +499,9 @@ write_burnin_temperature_csv() {
             sub(/^\+/,"",temp)
             rank=5
             if (category=="NVMe") rank=1
-            if (category=="GPU" && (device ~ /^GPU ?[0-9]+$/ || sensor ~ /^GPU ?[0-9]+$/)) {
+            if (category=="GPU" && (device ~ /^GPU ?[0-9]+$/ || sensor ~ /^GPU ?[0-9]+( Junction)?$/)) {
                 label=(device=="" ? sensor : device)
-                gsub(/ /,"",label)
+                sub(/^GPU /,"GPU",label)
                 if (sensor=="Junction") label=label " Junction"
                 rank=2
             } else if (category=="CPU" && (sensor=="Tctl" || sensor ~ /^(CPU[0-9]+_Tctl|Package id [0-9]+)$/)) {
@@ -496,21 +521,6 @@ write_burnin_temperature_csv() {
             times[time]=1
             key=time SUBSEP label
             if (!(key in values)) values[key]=temp
-        }
-        FILENAME ~ /\/gadget-burn\.csv$/ {
-            if ($0 ~ /^#/ || $0=="") next
-            # The quoted GPU name can contain commas. It does not contain temperature values.
-            row=$0
-            sub(/"([^"]|"")*"/,"",row)
-            split(row,reading,",")
-            if (reading[1]=="timestamp") {
-                for (i in reading) gadget[reading[i]]=i
-            } else if ("gpu_id" in gadget && "temp_edge_c" in gadget) {
-                device="GPU " reading[gadget["gpu_id"]]
-                emit(reading[1],"","GPU",device,"Edge",reading[gadget["temp_edge_c"]])
-                if ("temp_junction_c" in gadget) emit(reading[1],"","GPU",device,"Junction",reading[gadget["temp_junction_c"]])
-            }
-            next
         }
         FNR==1 {
             FS=(FILENAME ~ /\.tsv$/ ? "\t" : ",")
@@ -602,7 +612,7 @@ write_burnin_temperature_csv() {
                 print row
             }
         }
-    ' "${inputs[@]}" | {
+    ' - "${inputs[@]}" < <(gadget_temperature_samples "$run_dir/burnin/gadget-burn.csv") | {
         IFS= read -r header || return 0
         printf '%s\n' "$header"
         LC_ALL=C sort

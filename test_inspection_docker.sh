@@ -148,8 +148,8 @@ if (( $# )); then
 else
     mapfile -t ids < <(seq 0 "$((${MOCK_GPU_COUNT:-8}-1))")
 fi
-printf 'timestamp,gpu_id,tflops,util_pct\n' > "$out"
-for id in "${ids[@]}"; do printf 'mock,%s,56.5,99.9\n' "$id"; done >> "$out"
+printf 'timestamp,gpu_id,tflops,util_pct,temp_edge_c\n' > "$out"
+for id in "${ids[@]}"; do printf 'mock,%s,56.5,99.9,73\n' "$id"; done >> "$out"
 sleep 2
 EOF
 cat > "$base/bin/sensors" <<'EOF'
@@ -474,7 +474,7 @@ grep -Eq '^NVMe +\| 0000:06:00.0 .*[|] Mock NVMe SSD' "$run_dir/12_pcie.log"
 if grep -Eq 'Mock Root Port|Mock Onboard Ethernet|ASPEED Graphics Family|Mock Board Instrumentation|Mock NVIDIA GPU Audio' \
     "$run_dir/10_other_pci.log" "$run_dir/12_pcie.log"; then exit 1; fi
 grep -Fxq 'CPU / Tctl 최대: 47 °C' "$run_dir/25_burnin.log"
-grep -Fxq 'GPU / GPU 1 최대: 34 °C' "$run_dir/25_burnin.log"
+grep -Fxq 'GPU / GPU 1 최대: 73 °C' "$run_dir/25_burnin.log"
 grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"
 test -f "$run_dir/burnin/cpu.log"
 grep -Fq 'CPU + RAM + GPU' "$run_dir/25_burnin.log"
