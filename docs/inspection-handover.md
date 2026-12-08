@@ -20,7 +20,7 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 | 조건 | 동작 |
 | --- | --- |
 | 하드웨어 검수 | 장비 인벤토리와 앱용 자료를 만든다. 설치, 버닝, NCCL은 생략한다. |
-| 소프트웨어 신규 `new` | 필요한 설치를 먼저 확인한다. 기본 버닝 프로필 `full`은 CPU·RAM·가속기·검수 가능한 NVMe를 시험한다. |
+| 소프트웨어 신규 `new` | 필요한 설치를 먼저 확인한다. 기본 버닝 프로필 `full`은 CPU·RAM·가속기·NVMe를 시험한다. 루트 NVMe의 읽기·쓰기 부하는 루트 파일시스템에 있는 `/tmp`의 임시 파일로 실행한다. |
 | 소프트웨어 `add`, `rma`, `other` | 설치를 생략하고 기존 환경을 사용한다. 기본 프로필 `no-disk`는 NVMe 시험을 생략한다. |
 | 호스트명에 `test-ssd`가 포함된 장비 | 검수 유형을 생략하면 하드웨어 검수로 실행된다. 소프트웨어 검수에는 `--inspection-type software`를 명시한다. 검수용 SSD 및 USB는 식별되는 경우 검수용 장치 표에서 제외되며 커널·진단 원본에는 기록될 수 있다. |
 

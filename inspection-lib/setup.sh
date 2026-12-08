@@ -203,7 +203,7 @@ finish_tt_firmware_prepare() {
 }
 
 prepare_tests() {
-    local tool
+    local tool nvme_rc=0 nvme_selection_error=
     local -a missing=() required=()
     if (( ! run_tests )); then
         write_result "${prepare_item:-00_prepare}" collected '기본 수집 모드 · 부하 시험 생략'
@@ -251,12 +251,19 @@ prepare_tests() {
         return 1
     fi
     nvme_burn=0
-    if [[ $burning == full ]] && select_nvme_burn_mounts; then
-        if ! have fio; then
-            write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
+    if [[ $burning == full ]]; then
+        select_nvme_burn_mounts || nvme_rc=$?
+        if (( nvme_rc == 2 )); then
+            write_result "${prepare_item:-00_prepare}" error "$nvme_selection_error"
             return 1
         fi
-        nvme_burn=1
+        if (( nvme_rc == 0 )); then
+            if ! have fio; then
+                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
+                return 1
+            fi
+            nvme_burn=1
+        fi
     fi
     local ready_message="부하 시험 실행 도구 확인 완료 · ${accelerators//$'\n'/, }"
     if (( ${skip_install:-0} )); then ready_message="설치 생략 · $ready_message"; fi
