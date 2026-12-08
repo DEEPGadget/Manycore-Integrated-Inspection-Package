@@ -37,7 +37,7 @@ thermal_load_running() {
 }
 
 thermal_watch() {
-    local work=$1 sensor=$2 limit=$3 sample trigger name value message previous= next=$SECONDS interval=5
+    local work=$1 sensor=$2 limit=$3 sample trigger name value message hottest previous= next=$SECONDS interval=5
     shift 3
     if [[ $sensor == GPU || $sensor == RNGD ]] && (( limit < 75 )); then interval=1; fi
     while [[ ! -e $work/thermal-stop.log ]] && thermal_load_running "$@"; do
@@ -47,11 +47,19 @@ thermal_watch() {
         if [[ -z $sample ]]; then
             if [[ $previous != missing ]]; then
                 printf '[%s] %s 온도 미수집\n' "$(timestamp)" "$sensor" >> "$work/thermal-monitor.log" || :
+                if [[ $sensor == CPU ]]; then printf '[버닝] CPU 온도 미수집\n' >&2 || :; fi
             fi
             previous=missing
             continue
         fi
         previous=valid
+        if [[ $sensor == CPU ]]; then
+            hottest=$(awk -F '\t' '
+                NF==2 && (!found || $2+0>peak+0) {found=1; name=$1; peak=$2}
+                END {if (found) print name " " peak " °C"}
+            ' <<< "$sample")
+            if [[ -n $hottest ]]; then printf '[버닝] CPU 온도 · %s\n' "$hottest" >&2 || :; fi
+        fi
         if [[ -f $work/temperatures.csv && ( $sensor == CPU || $sensor == GPU ) ]]; then
             # Serialize CPU and GPU batches while keeping complete samples readable during a burn.
             if ! (
@@ -63,6 +71,7 @@ thermal_watch() {
                 printf '[%s] %s 온도 CSV 기록 실패\n' "$(timestamp)" "$sensor" >> "$work/thermal-monitor.log" || :
             fi
         fi
+        [[ -n $limit ]] || continue
         trigger=$(LC_ALL=C awk -F '\t' -v limit="$limit" '
             NF==2 && $2 ~ /^[0-9]+(\.[0-9]+)?$/ && $2+0>=limit {print; exit}
         ' <<< "$sample")

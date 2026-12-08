@@ -97,7 +97,10 @@ collect_inspection_storage() {
         lsblk -Jbd -o NAME,TYPE,SIZE,MODEL,SERIAL,TRAN | jq --args "$@"
     ' bash '
         $ARGS.positional as $excluded
-        | .blockdevices |= map(select(.name as $name | ($excluded | index($name)) == null))
+        | .blockdevices |= map(select(
+            (.name as $name | ($excluded | index($name)) == null)
+            and ((.model // "") | test("^[[:space:]]*virtual[[:space:]]+hdisk[0-9]+[[:space:]]*$"; "i") | not)
+        ))
     ' "$@"
 }
 

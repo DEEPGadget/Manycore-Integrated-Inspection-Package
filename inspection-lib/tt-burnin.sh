@@ -108,7 +108,7 @@ tt_burnin_supervise() (
 
 record_tt_burnin() {
     local append_result=$1 work="$run_dir/burnin-tt" raw=raw/25_tt_burnin.log
-    local executable rc=0 status=collected report pid index previous device_lock
+    local executable rc=0 status=collected report pid cpu_watch index previous device_lock
     if [[ -d $work ]]; then
         previous=$(mktemp -d -- "$run_dir/burnin-tt-previous.XXXXXXXX") || return
         mv -T -- "$work" "$previous/work" || return
@@ -134,9 +134,12 @@ record_tt_burnin() {
         tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "${gpu_temp_limit:-75}" &
         pid=$!
         index=${#active[@]}
-        active+=("$pid")
+        thermal_watch "$work" CPU '' "$pid" &
+        cpu_watch=$!
+        active+=("$pid" "$cpu_watch")
         wait_for_burn_process "$pid" || rc=$?
-        unset "active[$index]"
+        wait "$cpu_watch" || :
+        unset "active[$index]" "active[$((index+1))]"
         if [[ -s $work/thermal-stop.log ]]; then
             thermal_abort=1
             cat "$work/thermal-stop.log" >> "$run_dir/$raw"
