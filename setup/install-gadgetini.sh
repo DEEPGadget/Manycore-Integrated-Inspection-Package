@@ -50,8 +50,21 @@ printf '[Unit]\nWants=data_crawler.service\n' > "$unit_dir/gadgetini_net_up.serv
 systemctl daemon-reload
 systemctl enable gadgetini_net_up.service data_crawler.service
 if [[ -d /sys/class/net/$iface ]]; then
-    systemctl start gadgetini_net_up.service
-    systemctl restart data_crawler.service
+    journal_since=$(date '+%Y-%m-%d %H:%M:%S.%6N')
+    start_rc=0
+    systemctl start gadgetini_net_up.service && systemctl restart data_crawler.service || start_rc=$?
+
+    if journal_errors=$(journalctl --no-pager --quiet --since "$journal_since" --priority=err \
+        --unit=gadgetini_net_up.service --unit=data_crawler.service); then
+        if [[ -n $journal_errors ]]; then
+            printf 'Gadgetini 서비스 시작 중 저널 오류\n%s\n' "$journal_errors" >&2
+        else
+            printf 'Gadgetini 서비스 시작 구간의 저널 오류 없음\n'
+        fi
+    else
+        printf 'Gadgetini 서비스 저널을 조회하지 못했습니다.\n' >&2
+    fi
+    if (( start_rc )); then exit "$start_rc"; fi
 else
     printf 'Gadgetini USB 링크 대기 중 · %s\n' "$iface"
 fi
