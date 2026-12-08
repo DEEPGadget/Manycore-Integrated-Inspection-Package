@@ -2,7 +2,7 @@
 
 이 저장소는 장비의 하드웨어 인벤토리, 소프트웨어 환경, 버닝 결과와 진단 자료를 수집한다. 검수자는 검수 당일 `cat`으로 항목별 로그를 열어 캡처하고, 주문 사양과 실물 정보를 대조해 PASS/FAIL을 결정한다. 화면에서 직접 확인하는 항목과 결과 파일에 기록되는 수집 상태도 구분해서 확인한다.
 
-배포 기준은 `DEEPGadget/prodtech_inspection`의 `manycore-sw-inspection` 브랜치다. 아래 명령은 Linux 장비의 체크아웃 루트에서 실행한다.
+배포 기준은 `DEEPGadget/Manycore-Integrated-Inspection-Package`의 `main` 브랜치다. 아래 명령은 Linux 장비의 체크아웃 루트에서 실행한다.
 
 설치 검증은 sudo 권한과 APT 저장소·GitHub에 접근할 수 있는 Ubuntu 시험 장비에서 진행한다. 고객사 장비에서 `prepare`를 실행하기 전에 설치 유형을 확인한다. 이 단계는 패키지, 자동 업데이트, GRUB 설정을 변경할 수 있다.
 
