@@ -1,98 +1,250 @@
-# MANYCORE SW 검수
+# MANYCORE Integrated Inspection Package
 
-드라이버와 검수 도구를 준비하고, 장비 정보·부하 시험·진단 로그를 항목별로 저장합니다.
+Use this package to inspect a MANYCORE server before shipment, after an upgrade, or after a repair. It records the installed hardware, prepares and checks the software environment, runs sustained load tests, and saves the evidence for review.
 
-[검수 자동화 인수인계서](docs/inspection-handover.md)에서 작업 순서, 코드 구조, 증빙 파일과 장애 확인 방법을 확인할 수 있습니다.
+A **burn-in** runs components under load for a set time while monitoring temperatures and collecting results. The operator makes the final PASS/FAIL decision by comparing the evidence with the order or service request.
 
-## 실행
+## Contents
+
+- [Before you start](#before-you-start)
+- [Get the inspection scripts](#get-the-inspection-scripts)
+- [Choose the right inspection](#choose-the-right-inspection)
+- [Run a complete inspection](#run-a-complete-inspection)
+- [Run one stage at a time](#run-one-stage-at-a-time)
+- [Choose the load and duration](#choose-the-load-and-duration)
+- [Run an accelerator-only check](#run-an-accelerator-only-check)
+- [Collect evidence without running tests](#collect-evidence-without-running-tests)
+- [Find and review the results](#find-and-review-the-results)
+- [Troubleshooting](#troubleshooting)
+- [Advanced and maintenance tasks](#advanced-and-maintenance-tasks)
+- [Mock tests](#mock-tests)
+
+## Before you start
+
+1. Open a terminal on the Linux server you want to inspect. Use an account with `sudo` access. You can run `hostname` to check that you are on the intended server.
+2. Find the server serial number on the chassis label or order sheet. The examples use `SN001`. Replace it with the actual serial number, and use the same value for both hardware and software inspections.
+3. Have the order sheet or service request ready. It tells you which CPUs, memory modules, drives, and accelerators to expect.
+4. Allow time for installation, any required reboot, the burn-in, and final log collection. The default burn-in is one hour, followed by at least one minute of idle temperature collection and any applicable communication tests. Run load tests during a maintenance window.
+5. For a new software installation, make sure the server can reach its configured package repositories and GitHub. Installation can change drivers, packages, automatic update settings, and GRUB boot settings.
+
+The installation scripts accept x86-64 Ubuntu 22.04, 24.04, and 26.04, Linux Mint 21.x, and Rocky Linux or RHEL 9.x. Vendor support is narrower. The included Tenstorrent and Furiosa RNGD installers use Ubuntu 22.04 or 24.04, and the Furiosa Warboy installer uses Ubuntu 22.04.
+
+The examples run from the repository directory. `start`, `step`, and `initial` request administrator privileges when needed. For a standalone collection on a prepared server, make sure `jq` is installed. The new software preparation path can install it when necessary.
+
+## Get the inspection scripts
+
+Run these commands on the server. `git clone` downloads a copy and `cd` opens its directory.
 
 ```bash
+git clone https://github.com/DEEPGadget/Manycore-Integrated-Inspection-Package.git
+cd Manycore-Integrated-Inspection-Package
 bash run-inspection.sh --help
+```
+
+For an existing checkout that already tracks this repository's `main` branch, run `git pull --ff-only` before starting a new inspection. Use a fresh checkout if your current directory still tracks the previous repository.
+
+## Choose the right inspection
+
+The **inspection type** specifies what to check. The **release type** describes why the server is being inspected. Specify both so the script applies the intended defaults.
+
+| Inspection type | What it does |
+| --- | --- |
+| `hardware` | Records the parts and their identifiers for comparison with the order. It skips driver installation and load tests. |
+| `software` | Records the operating environment and runs the selected tests. For a new release, it also prepares the environment unless you skip installation explicitly. |
+
+| Release type | When to use it | Software inspection defaults |
+| --- | --- | --- |
+| `new` | A new server or a new deployment | Prepare the server, then run `full` burn-in on the CPU, RAM, accelerators, and eligible NVMe drives. |
+| `add` | A server with newly added hardware | Use the existing environment and run `no-disk` burn-in on the CPU, RAM, and accelerators. |
+| `rma` | A repaired server or one with replaced parts | Use the existing environment and run `no-disk` burn-in. |
+| `other` | A case outside the categories above | Use the existing environment and run `no-disk` burn-in. |
+
+If you omit the inspection type in `start`, a hostname containing `test-ssd` selects hardware inspection. Other hostnames default to software inspection. If you need to run software inspection from the test SSD, specify `--inspection-type software` explicitly. The release type defaults to `new`.
+
+## Run a complete inspection
+
+### Check the hardware
+
+```bash
 bash run-inspection.sh --sn SN001 --inspection-type hardware --release-type new
+```
+
+When it finishes, open `result/inspection_SN001/hardware/`. Compare the inventory with the order sheet. Use the same S/N for the software inspection so the tool can link the two sets of results.
+
+### Check a new server's software
+
+```bash
 bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
+```
+
+The command checks or prepares drivers and tools, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request a specific NVIDIA driver or CUDA version, pass `--driver VERSION` or `--cuda VERSION`.
+
+To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
+
+### Check a server after an upgrade or repair
+
+Choose the command that matches the service request.
+
+```bash
+bash run-inspection.sh --sn SN001 --inspection-type software --release-type add
+bash run-inspection.sh --sn SN001 --inspection-type software --release-type rma
+```
+
+Both commands use the existing software and default to `no-disk`. They still inventory the drives. The default skips NVMe load testing.
+
+### Reboot and continue when prompted
+
+If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot the server, reconnect, and run the same `start` command with the same S/N and result location. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
+
+```bash
+sudo bash run-inspection.sh resume /absolute/path/to/manifest.json
+```
+
+### Follow progress or stop the load
+
+In another terminal on the same server, open the repository directory and run this command. Add `--output DIR` if the inspection used a custom results directory.
+
+```bash
 bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 ```
 
-같은 S/N으로 하드웨어 검수와 소프트웨어 검수를 각각 실행합니다. `start`에서 검수 유형을 생략하면 호스트명에 `test-ssd`가 들어간 장비는 자동으로 HW 검수를 시작하고, 그 외 호스트는 SW 검수를 시작합니다. 테스트 SSD에서 SW 검수를 할 때는 `--inspection-type software`를 지정합니다. 하드웨어 검수는 설치·버닝·NCCL을 생략하고 장비 정보를 수집합니다. `--release-type`은 `new`, `add`, `rma`, `other` 중에서 선택하며 기본값은 `new`입니다.
+The status viewer exits at a stopping point such as a reboot request, a completed stage, or results ready for review. While burn-in is active, the main terminal shows the hottest CPU sensor reading about every five seconds when readings are available.
 
-소프트웨어 검수는 서버의 설치 조건을 확인하고 이미 준비된 환경을 재사용합니다. S/N, 버닝 시간, GPU 선택 등 검수 옵션을 바꿔도 같은 설치 상태를 사용합니다. 소프트웨어 NEW 검수에서 드라이버·CUDA 설치 조건을 바꾸거나 `step prepare`를 실행하면 설치를 다시 진행합니다. ADD·RMA·OTHER는 설치를 자동으로 건너뜁니다. 재부팅이 필요한 경우 같은 장비의 명령을 다시 실행해 이어갈 수 있으며, 재실행에 추가한 시험 옵션을 반영합니다. `step prepare`, `step baseline`, `step tests`, `step logs`로 한 단계씩 실행할 수도 있습니다.
+Press **Ctrl+C during burn-in** to stop the active load. The tool keeps the samples collected so far and proceeds to idle temperatures, any applicable NVIDIA GPU communication tests, and final logs. The run records the cancellation in `manifest.json` under `.items["25_burnin"].cancelled`.
 
-준비가 끝난 장비는 `bash run-inspection.sh --skip-install --sn SN001`로 바로 검수할 수 있습니다. 설치·빌드·부하 시험·진단 수집의 진행 로그는 터미널에 표시됩니다.
+## Run one stage at a time
 
-초기검수는 NVIDIA, Furiosa RNGD, Tenstorrent를 자동으로 감지해 GPU와 NPU만 버닝합니다. 유휴 온도는 기본 60초간 기록합니다. NVIDIA는 GPU 번호를 선택할 수 있고, RNGD와 Tenstorrent는 전체 칩을 시험합니다. 초기검수 가속기 중단 온도는 70°C입니다.
+Use this workflow when you want to finish preparation separately or rerun diagnostics. The example is for a new software inspection. Keep the same S/N and result location throughout. For a repair or upgrade, pass the corresponding release type when running the stages.
+
+| Stage | What it does |
+| --- | --- |
+| `prepare` | Prepares drivers and tools for a new release. If it requests a reboot, reboot before running the tests. |
+| `baseline` | Records the hardware inventory and operating system settings. |
+| `tests` | Runs the selected burn-in and applicable GPU communication tests, then collects software diagnostic attachments. |
+| `logs` | Refreshes final diagnostic logs. It preserves existing temperature attachments. |
 
 ```bash
-bash run-inspection.sh initial --help
+bash run-inspection.sh step prepare --sn SN001 --inspection-type software --release-type new
+bash run-inspection.sh step baseline --sn SN001 --inspection-type software --release-type new
+bash run-inspection.sh step tests --sn SN001 --inspection-type software --release-type new
+bash run-inspection.sh step logs --sn SN001 --inspection-type software --release-type new
+```
+
+If Tenstorrent firmware preparation was deferred until after a reboot, rerun `step prepare` after booting or proceed to `step tests` to complete it before burn-in. For routine log refreshes, `step logs` can also run by itself and publishes the `software/` link for accessing those logs.
+
+## Choose the load and duration
+
+Add `--burning PROFILE` to select a profile explicitly.
+
+| Profile | Load |
+| --- | --- |
+| `full` | CPU, RAM, supported accelerators, and eligible NVMe drives. |
+| `no-disk` | CPU, RAM, and supported accelerators. |
+| `gpu-only` | Supported GPUs or NPUs. |
+| `cpu-only` | CPU and RAM. |
+| `off` | Skip burn-in. An eligible software run can still run NCCL to test communication between NVIDIA GPUs. |
+
+| Option | Meaning |
+| --- | --- |
+| `--burn-seconds N` | Duration of the load. The default is 3,600 seconds. For a short trial, set `--burn-seconds 30`. |
+| `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the full or staged software inspection. |
+| `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. Furiosa RNGD and Tenstorrent tests use all detected chips. |
+| `--gpu-temp-limit N` | NVIDIA burn-in temperature limit in °C. The default is 75 and the allowed range is 1 to 75. |
+| `--memory-mib N` | Amount of memory to allocate to the RAM test, in MiB. The default is automatic and adjusts to available memory. |
+
+NCCL checks data transfer between NVIDIA GPUs. It requires at least two selected NVIDIA GPUs and is skipped for hardware inspections, `cpu-only`, and accelerator initial inspections. Review `28_nccl.log` for the results or the reason for skipping it.
+
+For a new server on the `full` profile, the root NVMe is tested with a temporary read/write file. The script uses `/tmp` when it belongs to the root filesystem and is usable. It can also create `/.sw-inspect-fio.*` on the root filesystem. These paths require at least 2 GiB of free space. The test removes its temporary files on completion. `--scratch DIR` limits which other writeable NVMe mount points are eligible.
+
+## Run an accelerator-only check
+
+Use `initial` after installing the drivers and burn-in tools. The command detects NVIDIA, Furiosa RNGD, and Tenstorrent, defaults to one hour of accelerator load with a 70°C cutoff, and collects idle temperatures for 60 seconds afterward.
+
+```bash
+bash run-inspection.sh initial --burn-seconds 30
 bash run-inspection.sh initial --gpus 0,2
+bash run-inspection.sh initial --no-burn
 ```
 
-동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형은 `no-disk`입니다. 초기검수는 `gpu-only`와 `off`를 지원합니다. 신규 소프트웨어 검수의 `full` 프로필은 루트 NVMe도 임시 파일로 읽기·쓰기 시험합니다. 루트 파일시스템에 있는 `/tmp`를 우선 사용합니다. 여기에 쓸 수 없으면 `/.sw-inspect-fio.*` 임시 디렉터리를 만들고, 시험이 끝나면 정리합니다. 시험 경로에는 여유 공간이 2 GiB 이상 필요합니다. 다른 NVMe의 쓰기 가능한 마운트는 임시 파일로 시험하며, `--scratch DIR`로 그 마운트 경로 범위를 제한할 수 있습니다.
+Use the second command only to select NVIDIA GPU numbers. The last command gathers accelerator identifiers and diagnostics without an accelerator load. Find the results under `result/initial/`, grouped by date and time.
 
-`--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 소프트웨어 검수에서 NVIDIA GPU를 2장 이상 선택했을 때 실행합니다. 하드웨어 검수, `cpu-only`, 초기검수는 NCCL을 생략합니다.
+## Collect evidence without running tests
 
-소프트웨어 검수 준비 단계는 `build/nccl-tests/cuda-<버전>/` 아래에 정확한 `nvcc` 버전과 NCCL 패키지 버전에 맞는 `all_reduce_perf`를 저장합니다. 같은 조합을 다시 만나면 해당 빌드를 재사용합니다. 설치 생략, 단계별 시험, 재부팅 후 재개에서도 같은 조합을 찾고, 캐시가 비어 있으면 이미 설치된 CUDA와 NCCL 패키지로 최초 빌드를 시도합니다.
-
-## Docker와 StorCLI 설치
-
-소프트웨어 신규 검수에서 Docker 설치는 기본적으로 생략합니다. `start`, `step prepare` 또는 `setup/setup-inspection.sh`에 `--install-docker`를 지정하면 Docker를 설치합니다. NVIDIA GPU 장비에는 NVIDIA Container Toolkit도 설치하고 Docker 런타임을 등록합니다. 컨테이너 CUDA 버전은 이미지 태그로 선택하고, 호스트 NVIDIA 드라이버가 해당 버전을 지원해야 합니다.
-
-Gadgetini 설치 스크립트를 실행할 때마다 GitHub에서 새 소스를 내려받아 호스트 수집기를 설치합니다.
-
-Broadcom/LSI MegaRAID 장비에서는 StorCLI도 설치합니다. 기본 Broadcom 패키지는 `007.2705.0000.0000`이며 컨트롤러에 다른 버전이 필요하면 공식 배포 파일을 지정할 수 있습니다.
+Use `collect` on a prepared server to take a one-time inventory and, for software inspection, gather final diagnostics. It uses explicit values for the case ID, S/N, and OS context.
 
 ```bash
-sudo bash setup/install-docker.sh
-sudo bash setup/install-storcli.sh
-sudo bash setup/install-storcli.sh --package /path/to/vendor-storcli.zip
+sudo bash run-inspection.sh collect --case-id SN001-review --sn SN001 \
+  --inspection-type software --os-context shipping
 ```
 
-## 결과와 구성
+Use `--os-context shipping` for the shipping OS, `test-ssd` for a test SSD, `test` for a test environment, or `unknown` when the context is unknown. To run tests in this mode, add `--run-tests` and select the desired burn-in profile.
 
-- 실행마다 `result/inspection_<S/N>/raw/<UTC 시각>/`에 원본 로그, 항목별 로그, 첨부와 `manifest.json`을 보존합니다. 재부팅 후 재개하면 같은 실행 폴더에 이어서 기록합니다.
-- `hardware/`와 `software/`는 각각 가장 최근에 자료 생성이 끝난 해당 유형의 결과를 가리킵니다. `status`에서는 진행 중인 실행도 조회할 수 있습니다.
-- 두 유형이 모두 끝나면 `cross-check.json`에 부품 분류와 시리얼별 수량 차이 및 시리얼 미수집 항목을 기록합니다. 검수 판정은 검수자가 내립니다.
-- 체크아웃의 `result/initial/<날짜>/<시각>/`에 초기검수 결과와 `serial.txt`를 저장합니다.
-- 체크아웃의 `logs/`에는 실행 로그, `build/`에는 내려받은 도구와 빌드 결과가 쌓입니다. 별도 위치에 보관하려면 `MANYCORE_STORAGE_ROOT`를 지정합니다.
-- Tenstorrent Wormhole·Blackhole은 공식 APT의 TT-KMD와 TT-SMI로 준비합니다. APT의 TT-SMI 실행이 실패하면 같은 버전의 공식 Python 배포본과 의존성을 공용 가상환경에 설치합니다. 08번 GPU 로그에서 TT-SMI 장치 인식을 확인합니다. SW 버닝은 공식 TT-Burnin으로 전체 Tenstorrent 칩을 시험하며, 25번 요약과 `raw/25_tt_burnin.log`, `burnin-tt/temperatures.tsv`를 남깁니다. 설치를 생략하는 환경에서 실행 파일이 필요하면 `sudo bash setup/install-tt-burnin.sh`로 준비합니다.
-- Furiosa RNGD 설치와 단독 버닝은 공용 소스와 Rust 빌드를 재사용합니다. 새 빌드는 `build/rngd-burn/<리비전>/rngd-tools/`에 저장하고, 빌드와 버닝에 같은 잠금을 사용합니다.
-- NVIDIA 버닝은 `build/projects/gadget-burn/`에서 `make clean` 후 `make`를 실행합니다. 공용 소스와 바이너리는 빌드부터 검수 종료까지 잠금으로 보호하고, 검수별 빌드 로그는 `raw/build-gadget-burn.log`에 남깁니다.
-- `25_burnin.log`는 버닝 요약, `burnin/burn.log`는 줄바꿈을 정리한 GPU 로그입니다. 화면의 제어문자까지 포함한 원본은 `burnin/burn.terminal.log`에 저장합니다.
-- `software/08_gpu.log`에는 NVIDIA GPU의 `nvidia-smi` 화면 아래에 GPU 번호·PCI 주소·시리얼 번호를 기록합니다.
-- HW와 SW 검수의 PCIe 표에는 NVMe, GPU, NPU, InfiniBand/RDMA NIC, RAID/SAS HBA 및 PCIe 스위치를 표시합니다. 메인보드 내장 장치와 BMC, GPU 오디오, 검수용 NVMe는 표에서 제외합니다.
-- `software/12_pcie.log`에는 PCIe 장치의 이름·주소·링크 상태와, 물리 슬롯이 확인된 기타 확장 카드를 표시합니다. 전체 PCIe 장치는 `raw/12_pcie-inventory.log`에서 확인할 수 있습니다.
-- `software/19_bios.log`에는 메인보드 모델과 SMBIOS에서 읽은 BIOS 버전·날짜를 표시합니다. ACS와 Resizable BAR 설정은 BIOS 화면에서 확인합니다.
-- `software/33_system_versions.log`에서 OS 배포판, 실행 중인 커널, Python, Docker 및 설치된 가속기 도구의 버전을 한 화면에서 확인할 수 있습니다. 전체 패키지 목록은 `software/attachments/installed-packages.tsv`에 저장합니다.
-- `software/34_additional_packages.log`와 `software/attachments/additional-packages.tsv`에는 OS 기준 목록과 검수 설치 전후 차이에서 확인한 패키지를 제외한 결과가 들어갑니다.
-- Ubuntu 계열 기본 패키지, Vim·sudo 등 기본 도구, stress·IPMItool 등 검수용 패키지는 기준 목록이나 검수 설치 이력과 관계없이 추가 목록에서 제외합니다. OS 설치 기록이 없으면 나머지 수동 설치 후보만 표시합니다. OS 기본 이미지에서 `bash migrate-packages.sh export > os-baseline.tsv`로 내보낸 목록을 `MANYCORE_OS_BASELINE`에 지정하면 같은 배포판·버전에서 비교 기준으로 사용합니다. 실행 예시는 `sudo env MANYCORE_OS_BASELINE=/path/to/os-baseline.tsv bash run-inspection.sh`입니다.
-- Log-Grabber는 `SKIP_TOOLS=1 bash deepgadget-log-grabber.sh log-grabber`로 실행합니다. `32_log_bundle.log`에 아카이브 실패 사유가 표시되고, 상세 실행 기록은 `raw/32_log_bundle.log`에 저장됩니다.
-- `inspection-data.json`에는 하드웨어 검수의 부품 목록, 로그 구획, GPU 상세 및 버닝 센서 기록을 함께 저장합니다. 장비 정보나 시험 결과를 수집하지 못한 필드는 빈 값으로 남깁니다.
-- 기존 앱이 호출하는 `functest.sh`는 하드웨어 검수를 실행하고, 앱이 찾는 `functest_*/`는 해당 `hardware/`를 가리키는 호환 링크로 만듭니다. 기존 `--burn --time N` 호출도 장비 수집만 실행합니다.
-- `setup/`은 설치 스크립트, `inspection-lib/`는 검수 단계와 로그 수집 코드입니다. `migrate-packages.sh --help`에서 패키지 마이그레이션 명령을 확인할 수 있습니다.
+## Find and review the results
 
-## Tenstorrent 펌웨어
+The first line of an inspection identifies the run's `manifest.json`. Save that path when you need to reopen that exact run.
 
-`setup/update-tt-firmware.sh`는 단일 로컬 보드의 공식 모델별 번들을 검증합니다. 기본은 최신 정식 릴리스의 사전 확인이며, `--version`으로 정식 릴리스를 지정할 수 있습니다. 펌웨어 쓰기는 `--apply`로 지정합니다. 작업 전에 TT-KMD를 준비하세요.
+```text
+result/inspection_SN001/
+├── hardware/                 Latest published hardware evidence
+├── software/                 Latest published software evidence
+├── cross-check.json          Comparison of hardware and software inventories
+└── raw/<UTC run timestamp>/  One run's reports, manifest, originals, and attachments
+```
 
-~~~bash
-sudo bash setup/update-tt-firmware.sh --check --version 19.6.0
-sudo bash setup/update-tt-firmware.sh --apply --version 19.6.0
-~~~
+Each published location is a link to a particular run. To see a previous run, open its dated directory under `raw/`. Activating a different profile or release type can create a new run for the same S/N without removing the previous results.
 
-## Ubuntu 커널 관리
+For example, use the following commands to read the device inventory, burn-in report, and available attachments. `less` opens a scrollable view. Press **q** to close it.
 
-`setup/manage-kernels.sh`는 저장소 루트에서 실행합니다. 인수 없이 시작하거나 설치·부팅·삭제 명령의 커널 버전을 생략하면 `-generic` 커널을 ↑/↓와 Enter로 선택합니다. 커널을 설치한 뒤 `boot`로 다음 부팅에 사용할 버전을 지정할 수 있습니다. `cleanup`은 현재 실행 중인 커널을 보존하며, `--dry-run`으로 삭제 계획을 먼저 확인할 수 있습니다. HWE 커널 삭제로 업데이트 메타패키지가 영향을 받으면 현재 커널과 일치하는 GA 후보를 확인하고, 메타패키지 전환과 커널 삭제를 한 번의 APT 작업으로 진행합니다.
+```bash
+less result/inspection_SN001/software/08_gpu.log
+less result/inspection_SN001/software/25_burnin.log
+ls -lh result/inspection_SN001/software/attachments/
+```
 
-~~~bash
-bash setup/manage-kernels.sh list
-sudo bash setup/manage-kernels.sh install 6.8.0-100-generic
-sudo bash setup/manage-kernels.sh boot 6.8.0-100-generic
-sudo bash setup/manage-kernels.sh cleanup --dry-run
-~~~
+| What to verify | File or directory under `software/` |
+| --- | --- |
+| CPU, RAM, storage, and accelerators | `05_cpu.log`, `06_memory.log`, `07_storage.log`, `08_gpu.log` |
+| Expansion cards, networking, RAID, and PCIe | `09_infiniband.log` through `14_usb.log` |
+| PSU, Gadgetini, BIOS, and operating system settings | `15_psu.log` through `24_persistence.log` |
+| Load results and GPU communication | `25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log` |
+| Temperature measurements before, during, and after load | `attachments/burnin-temperatures.csv`, with one row per timestamp and one column per sensor. A blank cell means that sensor had no reading at that time. |
+| Kernel and management controller events | `30_dmesg.log`, `31_sel.log`, and the complete snapshots `attachments/dmesg.log` and `attachments/ipmi-sel.log` |
+| Diagnostic archives and installed versions | `32_log_bundle.log`, `33_system_versions.log`, `34_additional_packages.log`, and `attachments/` |
 
+Compare the reports against the expected parts and settings. Capture the required BIOS or management interface screens for settings that only appear there. Review diagnostic archives before sharing them because they can contain hostnames, network details, usernames, or package information.
 
-## 모의 테스트
+The stage `ready_for_review` means the reports are available. The individual item statuses and your evidence review determine whether the inspection passes. To list items that reported an error or were skipped, run the following command.
+
+```bash
+jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="not_collected") | "\(.key) \(.value.status)"' \
+  result/inspection_SN001/software/manifest.json
+```
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Installation is waiting or stopped | Check the terminal and the newest file under `logs/run-inspection/`. Driver and package output is in `logs/setup-inspection/` or the run's `raw/setup.log`. |
+| Exit code `3` or `awaiting_reboot` | Reboot and resume the saved run. |
+| Exit code `2`, `blocked`, or `step_failed` | Check the specific stage in the terminal, the manifest, and the corresponding log. `00_prepare.log` is the first place to look for integrated preparation errors. |
+| The disk test is missing | Check `27_disk_test.log`, the selected profile, and the available scratch path. For a new server's root NVMe, verify write access and free space on the root filesystem. |
+| No NCCL result | Check the selected NVIDIA GPU count and the reason stated in `28_nccl.log`. |
+| A final diagnostic attachment is missing | Read `32_log_bundle.log` and `raw/32_log_bundle.log`. Run `step logs` with the same S/N and output location to refresh diagnostics. |
+| The results are in a different directory | Check the manifest path printed at startup and whether the run used `--output DIR` or `MANYCORE_STORAGE_ROOT`. |
+
+## Advanced and maintenance tasks
+
+- To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
+- For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
+- Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
+
+## Mock tests
+
+Developers can run the scripted mock suite on a machine with Docker. The suite checks argument handling, branches, and output files with simulated hardware tools.
 
 ```bash
 docker build -t manycore-inspection-test -f Dockerfile.test .
 docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test
 ```
+
+Use a test server to verify kernel driver loading, physical sensor readings, firmware behavior, and actual burn-in.
