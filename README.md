@@ -26,7 +26,7 @@ bash run-inspection.sh initial --help
 bash run-inspection.sh initial --gpus 0,2
 ```
 
-동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형은 `no-disk`입니다. 초기검수는 `gpu-only`와 `off`를 지원합니다. 신규 소프트웨어 검수의 `full` 프로필은 루트 NVMe도 `/tmp`의 임시 파일로 읽기·쓰기 시험합니다. `/tmp`가 루트 파일시스템 위에 있고 쓰기 가능하며 여유 공간이 2 GiB 이상이어야 합니다. 다른 NVMe의 쓰기 가능한 마운트는 임시 파일로 시험하며, `--scratch DIR`로 그 마운트 경로 범위를 제한할 수 있습니다.
+동시 부하는 `--burning full|no-disk|gpu-only|cpu-only|off`로 선택합니다. `full`은 CPU·GPU·RAM·NVMe, `no-disk`는 CPU·GPU·RAM입니다. 소프트웨어 검수에서 `--release-type new`의 기본 부하는 `full`, 나머지 출고 유형은 `no-disk`입니다. 초기검수는 `gpu-only`와 `off`를 지원합니다. 신규 소프트웨어 검수의 `full` 프로필은 루트 NVMe도 임시 파일로 읽기·쓰기 시험합니다. 루트 파일시스템에 있는 `/tmp`를 우선 사용합니다. 여기에 쓸 수 없으면 `/.sw-inspect-fio.*` 임시 디렉터리를 만들고, 시험이 끝나면 정리합니다. 시험 경로에는 여유 공간이 2 GiB 이상 필요합니다. 다른 NVMe의 쓰기 가능한 마운트는 임시 파일로 시험하며, `--scratch DIR`로 그 마운트 경로 범위를 제한할 수 있습니다.
 
 `--burn-seconds N`은 GPU·CPU·RAM·NVMe의 공통 부하 시간입니다. `--gpus all|0,2`는 NVIDIA 버닝과 NCCL에 함께 적용됩니다. 기본값은 전체 GPU이고, NCCL은 소프트웨어 검수에서 NVIDIA GPU를 2장 이상 선택했을 때 실행합니다. 하드웨어 검수, `cpu-only`, 초기검수는 NCCL을 생략합니다.
 

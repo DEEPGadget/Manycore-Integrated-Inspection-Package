@@ -1,12 +1,23 @@
 root_nvme_scratch_ready() {
-    local expected_device=$1 device options space
-    [[ -d /tmp && ! -L /tmp && -w /tmp ]] || return 1
-    device=$(findmnt -n -o MAJ:MIN --target /tmp) || return 1
+    local expected_device=$1 directory=$2 device options space
+    [[ -d $directory && ! -L $directory && -w $directory ]] || return 1
+    device=$(findmnt -n -o MAJ:MIN --target "$directory") || return 1
     [[ ${device//[[:space:]]/} == "$expected_device" ]] || return 1
-    options=$(findmnt -n -o OPTIONS --target /tmp) || return 1
+    options=$(findmnt -n -o OPTIONS --target "$directory") || return 1
     [[ ,$options, == *,rw,* ]] || return 1
-    space=$(df -PB1 -- /tmp | awk 'NR==2 {print $4}') || return 1
+    space=$(df -PB1 -- "$directory" | awk 'NR==2 {print $4}') || return 1
     [[ $space =~ ^[0-9]+$ ]] && (( space >= 2147483648 ))
+}
+
+root_nvme_scratch_base() {
+    local device=$1 directory
+    for directory in /tmp /; do
+        if root_nvme_scratch_ready "$device" "$directory"; then
+            printf '%s\n' "$directory"
+            return 0
+        fi
+    done
+    return 1
 }
 
 select_nvme_burn_mounts() {
@@ -31,11 +42,11 @@ select_nvme_burn_mounts() {
             controllers[${disk%n*}]=1
         done <<< "$roots"
         if [[ -n $root_nvme ]]; then
-            if ! root_nvme_scratch_ready "$root_device"; then
-                nvme_selection_error='루트 NVMe 읽기·쓰기 시험에는 루트 파일시스템의 쓰기 가능한 /tmp와 여유 공간 2 GiB 이상이 필요합니다.'
+            if ! mount=$(root_nvme_scratch_base "$root_device"); then
+                nvme_selection_error='루트 NVMe 읽기·쓰기 시험에는 쓰기 가능한 루트 파일시스템과 여유 공간 2 GiB 이상이 필요합니다.'
                 return 2
             fi
-            nvme_mounts+=("$root_nvme"$'\t'"root:$root_device"$'\t/tmp')
+            nvme_mounts+=("$root_nvme"$'\t'"root:$root_device"$'\t'"$mount")
         fi
     fi
     while IFS=$'\t' read -r disk serial partition mount; do
@@ -84,12 +95,17 @@ write_nvme_burn_jobs() {
             continue
         fi
         if [[ $partition == root:* ]]; then
-            [[ $mount == /tmp ]] && root_nvme_scratch_ready "${partition#root:}" || return 1
+            mount=$(root_nvme_scratch_base "${partition#root:}") || return 1
+            if ! work=$(mktemp -d -- "${mount%/}/.sw-inspect-fio.XXXXXXXX"); then
+                [[ $mount == /tmp ]] && root_nvme_scratch_ready "${partition#root:}" / || return 1
+                mount=/
+                work=$(mktemp -d -- /.sw-inspect-fio.XXXXXXXX) || return 1
+            fi
         else
             mounted=$(findmnt -n -o SOURCE --mountpoint "$mount") || return
             [[ ${mounted%%\[*} == "$partition" ]] || return 1
+            work=$(mktemp -d -- "$mount/sw-inspect-fio.XXXXXXXX") || return
         fi
-        work=$(mktemp -d -- "$mount/sw-inspect-fio.XXXXXXXX") || return
         scratch_runs+=("$work")
         printf '\n[%s]\nrw=randrw\nfilename=%s/benchmark\n' "${disk##*/}" "$work" >> "$jobfile" || return
         printf 'NVMe 부하 대상 %s · %s\n' "$disk" "$mount" >&2
