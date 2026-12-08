@@ -4,21 +4,26 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 
 usage() {
-    printf 'Usage: sudo bash setup-inspection.sh [--no-reboot] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
+    printf 'Usage: sudo bash setup-inspection.sh [--no-reboot] [--install-docker] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
     printf 'Targets: Ubuntu 22.04/24.04/26.04, Linux Mint 21.x, Rocky Linux 9.8 and RHEL 9.8 (x86_64).\n'
     printf 'Defaults: newest NVIDIA Open driver and CUDA Toolkit in the configured repositories.\n'
     printf 'Use latest in either position to select that version automatically.\n'
     printf 'Requires configured OS and NVIDIA repositories. On unsubscribed RHEL use local OS repositories.\n'
-    printf 'Detects PCI accelerators and installs matching drivers, Docker, and storage tools, then clones inspection projects.\n'
+    printf 'Detects PCI accelerators and installs matching drivers and storage tools, then clones inspection projects.\n'
+    printf 'Use --install-docker to install Docker and, on NVIDIA systems, the NVIDIA Container Toolkit.\n'
     printf 'Logs are saved under the checkout’s logs/ directory by default.\n'
 }
 
-reboot_after_setup=1
-if [[ ${1:-} == --no-reboot ]]; then
-    reboot_after_setup=0
+reboot_after_setup=1 install_docker=0
+while (( $# )); do
+    case "$1" in
+        --no-reboot) reboot_after_setup=0 ;;
+        --install-docker) install_docker=1 ;;
+        --help|-h) usage; exit 0 ;;
+        *) break ;;
+    esac
     shift
-fi
-if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+done
 if (( $# > 2 )) || [[ ${1:-} == -* || ${2:-} == -* ]]; then usage >&2; exit 2; fi
 if (( EUID != 0 )); then printf 'Error: Run with sudo.\n' >&2; exit 1; fi
 source /etc/os-release
@@ -106,10 +111,14 @@ while IFS= read -r vendor; do
     esac
 done <<< "$accelerators"
 
-docker_args=()
-if has_accelerator nvidia; then docker_args+=(--nvidia); fi
-run_stage '[4/9] Installing Docker and the applicable GPU runtime' \
-    bash "$script_dir/install-docker.sh" "${docker_args[@]}" </dev/null
+if (( install_docker )); then
+    docker_args=()
+    if has_accelerator nvidia; then docker_args+=(--nvidia); fi
+    run_stage '[4/9] Installing Docker and the applicable GPU runtime' \
+        bash "$script_dir/install-docker.sh" "${docker_args[@]}" </dev/null
+else
+    printf '\n[4/9] Skipping Docker and NVIDIA Container Toolkit.\n' | as_manycore_operator tee -a -- "$log_file"
+fi
 run_stage '[5/9] Installing StorCLI on Broadcom RAID systems' \
     bash "$script_dir/install-storcli.sh" --if-detected </dev/null
 

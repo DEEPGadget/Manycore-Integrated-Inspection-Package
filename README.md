@@ -34,7 +34,7 @@ bash run-inspection.sh initial --gpus 0,2
 
 ## Docker와 StorCLI 설치
 
-소프트웨어 검수의 `setup/setup-inspection.sh`는 가속기 드라이버 설치 후 Docker를 준비합니다. NVIDIA GPU 장비에는 NVIDIA Container Toolkit을 설치하고 Docker 런타임을 등록합니다. 컨테이너 CUDA 버전은 이미지 태그로 선택하고, 호스트 NVIDIA 드라이버가 해당 버전을 지원해야 합니다.
+소프트웨어 신규 검수에서 Docker 설치는 기본적으로 생략합니다. `start`, `step prepare` 또는 `setup/setup-inspection.sh`에 `--install-docker`를 지정하면 Docker를 설치합니다. NVIDIA GPU 장비에는 NVIDIA Container Toolkit도 설치하고 Docker 런타임을 등록합니다. 컨테이너 CUDA 버전은 이미지 태그로 선택하고, 호스트 NVIDIA 드라이버가 해당 버전을 지원해야 합니다.
 
 Gadgetini 설치 스크립트를 실행할 때마다 GitHub에서 새 소스를 내려받아 호스트 수집기를 설치합니다.
 

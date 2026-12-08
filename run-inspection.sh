@@ -39,6 +39,7 @@ usage() {
 
 설치 [start / step prepare]
   --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용, HW·NEW 외에는 자동)
+  --install-docker       Docker 설치 (NVIDIA 장비는 NVIDIA Container Toolkit 포함)
   --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
   --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
   --setup FILE           설치 스크립트 (기본 setup/setup-inspection.sh)
@@ -78,7 +79,7 @@ burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
 if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
-run_tests=0 installed=0 skip_install=0 setup_needs_reboot=1
+run_tests=0 installed=0 skip_install=0 install_docker=0 setup_needs_reboot=1
 burning= inspection_type=software inspection_type_explicit=0 release_type=new
 step_name=
 
@@ -120,6 +121,10 @@ parse_options() {
             -h|--help) usage; exit 0 ;;
             --no-reboot) shift; continue ;;
             --run-tests) run_tests=1; shift; continue ;;
+            --install-docker)
+                [[ $mode == start || $mode == resume || ( $mode == step && $step_name == prepare ) ]] ||
+                    die '--install-docker는 start 또는 step prepare에서 사용할 수 있습니다.'
+                install_docker=1; shift; continue ;;
             --skip-install)
                 [[ $mode == start ]] || die '--skip-install은 본 검수(start)에서 사용할 수 있습니다.'
                 skip_install=1; shift; continue ;;
@@ -265,6 +270,9 @@ pending_setup_matches_request() {
                 if [[ $option == --driver && $requested == latest && -z $saved ]]; then saved=latest; fi
                 [[ $requested == "$saved" ]] || return 1
                 ;;
+            --install-docker)
+                jq -e 'index("--install-docker") != null' "$checkpoint" >/dev/null || return 1
+                shift; continue ;;
             --skip-install|--run-tests|--no-reboot) shift; continue ;;
         esac
         shift 2
@@ -280,7 +288,7 @@ apply_resume_test_options() {
             --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
             --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch)
                 overrides+=("$1" "$2") ;;
-            --skip-install|--run-tests|--no-reboot) shift; continue ;;
+            --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
         esac
         shift 2
     done
@@ -369,6 +377,9 @@ validate_inspection_options() {
         skip_install=1
     elif (( skip_install )) && [[ -n $driver ]]; then
         die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
+    fi
+    if (( install_docker && skip_install )) && [[ $mode == start || ( $mode == step && $step_name == prepare ) ]]; then
+        die '--install-docker는 설치가 활성화된 소프트웨어 신규 검수에서 사용할 수 있습니다.'
     fi
     if [[ $inspection_type == hardware ]]; then
         burning=off

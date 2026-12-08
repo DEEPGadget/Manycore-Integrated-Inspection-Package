@@ -10,6 +10,7 @@ save_options() {
     local -a flags=()
     if (( run_tests )); then flags+=(--run-tests); fi
     if (( installed )); then flags+=(--installed); fi
+    if (( install_docker )); then flags+=(--install-docker); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --rngd-tool-dir "$rngd_tool_dir" \
@@ -37,7 +38,7 @@ disarm_resume() {
 host_setup_fingerprint() {
     local detected
     detected=$(detect_accelerators) || return
-    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected" "gadgetini=$install_gadgetini"
+    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected" "gadgetini=$install_gadgetini" "docker=$install_docker"
     sha256sum -- "$setup_script" /etc/os-release
 }
 
@@ -120,6 +121,7 @@ prepare_host_setup() {
 install_workflow() {
     local rc=0 installed_cuda
     local -a argv=(bash "$setup_script" --no-reboot)
+    if (( install_docker )); then argv+=(--install-docker); fi
     if [[ -n $driver || -n $cuda ]]; then argv+=("${driver:-latest}"); fi
     [[ -z $cuda ]] || argv+=("$cuda")
     begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2

@@ -72,7 +72,7 @@ bash run-inspection.sh initial --no-burn
 | [log-bundle.sh](../inspection-lib/log-bundle.sh), [execution-log.sh](../inspection-lib/execution-log.sh) | 최종 첨부 수집과 스크립트별 실행 로그 |
 | [functest.sh](../functest.sh) | 기존 앱에 하드웨어 검수 결과를 제공하는 호환 진입점. 기존 `--burn --time N` 호출도 장비 수집으로 처리한다. |
 
-설치와 도구 빌드는 `setup/`에서 관리한다. `setup/install-nvidia.sh`, `setup/install-furiosa.sh`, `setup/install-tenstorrent.sh`가 제조사별 설치를 담당한다. NCCL·NVIDIA Container Toolkit은 NVIDIA에, StorCLI는 Broadcom/LSI MegaRAID가 있는 장비에 적용된다. `step prepare`의 상위 흐름에서 필요한 NCCL·RNGD·TT-Burnin 빌드를 확인한다.
+설치와 도구 빌드는 `setup/`에서 관리한다. `setup/install-nvidia.sh`, `setup/install-furiosa.sh`, `setup/install-tenstorrent.sh`가 제조사별 설치를 담당한다. NCCL은 NVIDIA 장비에 적용한다. Docker는 `--install-docker`를 지정했을 때 설치하며, NVIDIA 장비에는 Container Toolkit도 함께 설치한다. StorCLI는 Broadcom/LSI MegaRAID가 있는 장비에 적용한다. `step prepare`의 상위 흐름에서 필요한 NCCL·RNGD·TT-Burnin 빌드를 확인한다.
 
 ## 3. 결과 폴더와 증빙
 

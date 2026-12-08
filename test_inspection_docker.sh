@@ -877,15 +877,15 @@ export MOCK_PCI='0000:20:00.0 1200: 1e52:401e
 0000:30:00.0 1200: 1ed2:0001
 0000:40:00.1 0403: 10de:22bb'
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/setup-inspection.sh" --no-reboot
-grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi' "$DRIVER_TRACE"
+grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi psmisc' "$DRIVER_TRACE"
 grep -q '^apt-get install -y furiosa-driver-rngd furiosa-smi ' "$DRIVER_TRACE"
 test ! -e /etc/dkms/furiosa-driver-rngd.conf
 if grep -q install-nvidia.sh "$DRIVER_TRACE"; then exit 1; fi
-grep -Fxq "install-docker.sh " "$DRIVER_TRACE"
+if grep -Fq install-docker.sh "$DRIVER_TRACE"; then exit 1; fi
 grep -Fxq "install-storcli.sh --if-detected" "$DRIVER_TRACE"
 : > "$DRIVER_TRACE"
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/install-tenstorrent.sh" 2.12.0 5.0.1
-grep -Fxq 'apt-get install -y --allow-downgrades tenstorrent-dkms=2.12.0 tt-smi=5.0.1' "$DRIVER_TRACE"
+grep -Fxq 'apt-get install -y --allow-downgrades tenstorrent-dkms=2.12.0 tt-smi=5.0.1 psmisc' "$DRIVER_TRACE"
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/install-furiosa.sh" --driver-only rngd 2026.4.0
 grep -q '^apt-get install -y --allow-downgrades furiosa-driver-rngd=2026.4.0 furiosa-smi ' "$DRIVER_TRACE"
 : > "$DRIVER_TRACE"
@@ -895,6 +895,8 @@ export MOCK_PCI="$MOCK_PCI
 0000:40:00.0 0302: 10de:2684"
 PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/setup-inspection.sh" --no-reboot 580-open 13.0
 grep -Fxq 'install-nvidia.sh --non-interactive 580-open 13.0' "$DRIVER_TRACE"
+if grep -Fq install-docker.sh "$DRIVER_TRACE"; then exit 1; fi
+PATH="$base/driver-bin:$PATH" bash "$base/driver-setup/setup-inspection.sh" --no-reboot --install-docker 580-open 13.0
 grep -Fxq 'install-docker.sh --nvidia' "$DRIVER_TRACE"
 grep -Fxq 'install-storcli.sh --if-detected' "$DRIVER_TRACE"
 grep -Fxq 'install-gadgetini.sh' "$DRIVER_TRACE"
@@ -999,7 +1001,7 @@ for profile in npu-only mixed; do
     manifest=$(find "$base/end-to-end/inspection_$profile/raw" -name manifest.json)
     dir=$(dirname "$manifest")
     test ! -e "/etc/systemd/system/manycore-inspection_$profile.service"
-    grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi' "$DRIVER_TRACE"
+    grep -Fxq 'apt-get install -y tenstorrent-dkms tt-smi psmisc' "$DRIVER_TRACE"
     grep -q '^apt-get install -y furiosa-driver-rngd furiosa-smi ' "$DRIVER_TRACE"
     rngd_path=$(saved_option "$dir/.resume.json" --rngd-tool-dir)
     [[ $rngd_path == "$MANYCORE_STORAGE_ROOT/build/rngd-burn/"*/rngd-tools && -x $rngd_path/rngd-burn/target/npu/release/npu_burn ]]

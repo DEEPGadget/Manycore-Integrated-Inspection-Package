@@ -56,6 +56,7 @@ run_independent_step() {
         installed_boot=$(jq -r '.setup_boot_id // empty' "$manifest")
         if [[ -e $run_dir/.resume.json || -L $run_dir/.resume.json ]]; then
             load_saved_options "$run_dir/.resume.json"
+            if [[ $step == prepare ]]; then install_docker=0; fi
             parse_options "$@"
             scratch=${scratch:-"$default_scratch"}
         fi
