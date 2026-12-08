@@ -103,7 +103,7 @@ build/                            공용 소스, 바이너리, 가상환경
 | InfiniBand·추가 카드·RAID·PCIe | `software/09_infiniband.log`, `10_other_pci.log`, `11_raid_status.log`, `12_pcie.log`. PCIe 전체 목록은 해당 실행의 `raw/12_pcie-inventory.log`에 있다. |
 | 네트워크·USB·PSU·Gadgetini | `software/13_network.log`부터 `17_pwm.log`. Gadgetini 그래프 및 호스트에서 읽을 수 없는 PWM 설정은 화면에서 확인한다. |
 | BIOS·GRUB·전원·업데이트 | `software/18_timezone.log`부터 `24_persistence.log`. BIOS 메뉴에서만 확인 가능한 설정은 BIOS 화면을 캡처한다. |
-| 버닝·유휴 온도·NCCL | `software/25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log`. 센서별 유휴 CSV는 `idle-temperatures/`에 기록된다. 측정값이 있는 버닝 온도표는 `attachments/`의 `burnin-temperatures.csv`, `burnin-dimm-temperatures.tsv`, `burnin-rngd-temperatures.csv`, `burnin-tt-temperatures.tsv`에서 확인한다. |
+| 버닝·유휴 온도·NCCL | `software/25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log`. 센서별 유휴 CSV는 `idle-temperatures/`에 기록된다. 버닝 전·중·후 측정값은 `attachments/burnin-temperatures.csv` 한 파일에 모이며, `phase` 열에서 시점을 구분한다. |
 | OS·주요 버전·추가 패키지 | `software/33_system_versions.log`, `34_additional_packages.log`. 전체 패키지와 버전은 `software/attachments/installed-packages.tsv`에서 확인한다. |
 | OS·IPMI 이벤트와 원본 첨부 | `software/29_raid_events.log`부터 `32_log_bundle.log`. `attachments/`에서 `log-grabber.tar.gz`, `var-log.tar.gz`, `dmesg.log`, `ipmi-sel.log`, NVIDIA 장비의 `nvidia-bug-report.log.gz`를 확인한다. |
 | 앱 연동과 HW·SW 대조 | `hardware/hw/serials.csv`, `hardware/hw/inspect.log`, `hardware/gpu/`, `cross-check.json`. 기존 앱이 사용하는 `functest_*/` 링크도 지원한다. |

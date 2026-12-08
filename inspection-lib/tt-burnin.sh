@@ -134,6 +134,7 @@ record_tt_burnin() {
         tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "${gpu_temp_limit:-75}" &
         pid=$!
         index=${#active[@]}
+        printf 'measured_at,source,sensor,temperature_c\n' > "$work/temperatures.csv"
         thermal_watch "$work" CPU '' "$pid" &
         cpu_watch=$!
         active+=("$pid" "$cpu_watch")

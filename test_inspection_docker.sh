@@ -431,9 +431,9 @@ test "$(tar -tzf "$run_dir/$attachment")" = system.log
 grep -q 'archive ready' "$run_dir/raw/32_log_bundle.log"
 jq -e '.items["32_log_bundle"].attachments | map(.filename) ==
     ["log-grabber.tar.gz","installed-packages.tsv","var-log.tar.gz","dmesg.log","ipmi-sel.log","nvidia-bug-report.log.gz",
-     "burnin-temperatures.csv","burnin-dimm-temperatures.tsv"]' "$manifest"
-cmp "$run_dir/burnin/temperatures.csv" "$run_dir/attachments/burnin-temperatures.csv"
-cmp "$run_dir/burnin/dimm-temperatures.tsv" "$run_dir/attachments/burnin-dimm-temperatures.tsv"
+     "burnin-temperatures.csv"]' "$manifest"
+grep -Eq '^load,[^,]+,,CPU,,Tctl,47,sensors$' "$run_dir/attachments/burnin-temperatures.csv"
+grep -Eq '^load,[^,]+,,DIMM,BMC,DIMM A1 Temp,49,IPMI$' "$run_dir/attachments/burnin-temperatures.csv"
 gzip -t "$run_dir/attachments/nvidia-bug-report.log.gz"
 test -f "$run_dir/attachments/dmesg.log"
 test -f "$run_dir/attachments/ipmi-sel.log"
