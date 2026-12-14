@@ -320,6 +320,61 @@ gadgetini_pwm_view() {
             (.min_duty/10),(.max_duty/10)] | map(tostring) | join(" | "))'
 }
 
+gadgetini_units=(gadgetini_net_up.service data_crawler.service)
+
+# setup/install-gadgetini.sh installs the collector under /opt/gadgetini and
+# registers data_crawler.service, so either one marks a Gadgetini host.
+gadgetini_installed() {
+    [[ -e /opt/gadgetini/data_crawler_host.py ]] && return 0
+    have systemctl && systemctl cat data_crawler.service >/dev/null 2>&1
+}
+
+capture_gadgetini() {
+    local raw=raw/16_gadgetini.log model=${serial^^} body journal state unit status=collected rows=
+    if [[ $model =~ ^DG([1-4]) ]]; then
+        write_result 16_gadgetini not_collected \
+            "Gadgetini 미설치 대상 (DG${BASH_REMATCH[1]} · Gadgetini는 DG5 이상에만 설치)"
+        return
+    fi
+    if ! gadgetini_installed; then
+        if [[ $model =~ ^DG[5-9] ]]; then
+            write_result 16_gadgetini error \
+                'Gadgetini가 설치되어 있지 않습니다. DG5 이상은 설치 대상입니다. setup/install-gadgetini.sh로 설치한 뒤 다시 확인하세요.'
+        else
+            write_result 16_gadgetini manual \
+                'Gadgetini 서비스를 찾을 수 없습니다. 장비 모델(S/N)을 확인하고 Gadgetini 그래프를 열어 동작을 확인하세요.'
+        fi
+        return
+    fi
+    printf '\n[16_gadgetini] %s · systemctl, journalctl\n' "${titles[16_gadgetini]}" >&2
+    run_command 30 "$run_dir/$raw" "$run_dir/raw/16_gadgetini.stderr" bash -c '
+        printf "== systemctl status ==\n"
+        systemctl status --no-pager --full "$@"
+        printf "\n== journalctl (현재 부팅) ==\n"
+        units=()
+        for unit in "$@"; do units+=(-u "$unit"); done
+        journalctl -b --no-pager -o short-iso -n 300 "${units[@]}"
+        exit 0' bash "${gadgetini_units[@]}" || :
+    cat -- "$run_dir/raw/16_gadgetini.stderr" >> "$run_dir/$raw" 2>/dev/null || :
+    rm -f -- "$run_dir/raw/16_gadgetini.stderr"
+    for unit in "${gadgetini_units[@]}"; do
+        state=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null) || state=
+        state=${state:-unknown}
+        rows+=$'\n'"$unit | $state"
+        if [[ $unit == data_crawler.service && $state != active ]]; then status=error; fi
+    done
+    body="서비스 | 상태${rows}"
+    if [[ $status == error ]]; then
+        body+=$'\n\ndata_crawler.service가 실행 중이 아닙니다. Gadgetini USB 연결과 서비스 로그를 확인하세요.'
+    fi
+    body+=$'\n\n최근 서비스 로그 (마지막 30줄, 전체: '"$raw"$')\n'
+    journal=$(sed -n '/^== journalctl/,$p' "$run_dir/$raw" | sed '1d' | tail -n 30)
+    body+=${journal:-'서비스 로그 없음'}
+    body+=$'\n\nGadgetini 그래프 화면도 열어 동작을 확인하세요.'
+    printf '%s\n' "$body" | format_report_log >&2
+    write_result 16_gadgetini "$status" "$body" "$raw"
+}
+
 capture_gadgetini_pwm() {
     local endpoint="${GADGETINI_URL:-http://[fd12:3456:789a:1::2]:3001}" raw=raw/17_pwm.json body
     if have curl && run_command 10 "$run_dir/$raw" "$run_dir/raw/17_pwm.stderr" \
@@ -339,7 +394,7 @@ collect_baseline() {
     write_result 02_room_temp manual '실내온도를 측정하세요.'
     write_result 03_boot_logo manual '부팅 화면의 로고를 확인하세요.'
     write_result 04_display manual '화면 출력을 확인하세요.'
-    write_result 16_gadgetini manual 'Gadgetini 그래프를 열어 동작을 확인하세요.'
+    capture_gadgetini
     capture_gadgetini_pwm
     capture 05_cpu cpu_view 30 lscpu
     capture 06_memory memory_view 30 dmidecode -t 17
