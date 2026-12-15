@@ -330,14 +330,15 @@ gadgetini_installed() {
 }
 
 capture_gadgetini() {
-    local raw=raw/16_gadgetini.log model=${serial^^} body journal state unit status=collected rows=
-    if [[ $model =~ ^DG([1-4]) ]]; then
+    local raw=raw/16_gadgetini.log model body journal state unit status=collected rows=
+    model=$(serial_dg_model "$serial") || model=
+    if [[ -n $model ]] && ! gadgetini_install_target "$serial"; then
         write_result 16_gadgetini not_collected \
-            "Gadgetini 미설치 대상 (DG${BASH_REMATCH[1]} · Gadgetini는 DG5 이상에만 설치)"
+            "Gadgetini 미설치 대상 (DG$model · Gadgetini는 DG5 이상에만 설치)"
         return
     fi
     if ! gadgetini_installed; then
-        if [[ $model =~ ^DG[5-9] ]]; then
+        if [[ -n $model ]]; then
             write_result 16_gadgetini error \
                 'Gadgetini가 설치되어 있지 않습니다. DG5 이상은 설치 대상입니다. setup/install-gadgetini.sh로 설치한 뒤 다시 확인하세요.'
         else

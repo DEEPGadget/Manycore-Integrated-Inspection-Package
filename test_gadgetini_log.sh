@@ -44,4 +44,8 @@ check DG5102100003 inactive error 'data_crawler.service가 실행 중이 아닙�
 check unknown '' manual 'Gadgetini 서비스를 찾을 수 없습니다'
 check unknown active collected 'mock crawler sample'
 grep -Fq 'Active: active' "$base/DG5102100002-active/raw/16_gadgetini.log"
+for sn in DG5102100001 dg6x DG9; do gadgetini_install_target "$sn" || { printf 'FAIL install target %s\n' "$sn"; exit 1; }; done
+for sn in DG1102100001 DG4102100001 unknown MOCK8 DG-01; do
+    if gadgetini_install_target "$sn"; then printf 'FAIL not install target %s\n' "$sn"; exit 1; fi
+done
 printf 'gadgetini log tests passed\n'
