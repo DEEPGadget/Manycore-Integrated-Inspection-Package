@@ -11,6 +11,7 @@ save_options() {
     if (( run_tests )); then flags+=(--run-tests); fi
     if (( installed )); then flags+=(--installed); fi
     if (( install_docker )); then flags+=(--install-docker); fi
+    if (( ! install_cuda )); then flags+=(--no-cuda); elif (( ! install_nccl )); then flags+=(--no-nccl); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --rngd-tool-dir "$rngd_tool_dir" \
@@ -38,7 +39,8 @@ disarm_resume() {
 host_setup_fingerprint() {
     local detected
     detected=$(detect_accelerators) || return
-    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected" "gadgetini=$install_gadgetini" "docker=$install_docker"
+    printf '%s\n' "$setup_workdir" "$(uname -r)" "$detected" "gadgetini=$install_gadgetini" "docker=$install_docker" \
+        "cuda=$install_cuda" "nccl=$install_nccl"
     sha256sum -- "$setup_script" /etc/os-release
 }
 
@@ -122,6 +124,7 @@ install_workflow() {
     local rc=0 installed_cuda
     local -a argv=(bash "$setup_script" --no-reboot)
     if (( install_docker )); then argv+=(--install-docker); fi
+    if (( ! install_cuda )); then argv+=(--no-cuda); elif (( ! install_nccl )); then argv+=(--no-nccl); fi
     if [[ -n $driver || -n $cuda ]]; then argv+=("${driver:-latest}"); fi
     [[ -z $cuda ]] || argv+=("$cuda")
     begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2
@@ -293,7 +296,9 @@ prepare_nvidia_tests() {
         IFS=, read -ra selected <<< "$burn_gpus"
         selected_gpu_count=${#selected[@]}
     fi
-    if [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
+    if [[ $inspection_type == software ]] && (( ! install_nccl )) && [[ -z $nccl ]]; then
+        printf 'NCCL 미설치 옵션(--no-cuda/--no-nccl) · NCCL 시험을 생략합니다.\n' >&2
+    elif [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
         if [[ -z $nccl ]] || is_managed_nccl "$nccl"; then
             nccl=$(find_cached_nccl) || nccl=
             if [[ -z $nccl && $mode != collect ]]; then
@@ -306,6 +311,13 @@ prepare_nvidia_tests() {
         fi
     fi
     (( burn_gpu )) || return 0
+    if (( ! install_cuda )) && [[ -z $burnin ]] && [[ ! -x $(cuda_path)/bin/nvcc ]]; then
+        # gadget-burn은 nvcc로 빌드한다. CUDA를 깔지 않았으면 GPU 버닝은 건너뛰고 CPU·RAM 등은 그대로 돈다.
+        burn_gpu=0
+        gpu_burn_skip_reason='CUDA 미설치 옵션(--no-cuda) · nvcc가 없어 GPU 버닝 생략'
+        printf '%s\n' "$gpu_burn_skip_reason" >&2
+        return 0
+    fi
     if [[ -n $burnin ]]; then
         if [[ ! -f $burnin || ! -x $burnin ]]; then
             write_result "${prepare_item:-00_prepare}" error "GPU 버닝 실행 파일을 찾지 못했습니다. $burnin"

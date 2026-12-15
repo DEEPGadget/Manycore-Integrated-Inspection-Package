@@ -661,7 +661,7 @@ run_stress_tests() {
         primary_burn=1
     fi
     if (( ! primary_burn )); then
-        write_result 25_burnin not_collected "실행 가능한 부하 대상 없음 · $burning"
+        write_result 25_burnin not_collected "${gpu_burn_skip_reason:-실행 가능한 부하 대상 없음} · $burning"
     fi
     trap stop_run INT
     if (( burn_cancelled )); then
@@ -682,6 +682,8 @@ run_stress_tests() {
         write_result 28_nccl not_collected 'cpu-only 프로필에서 NCCL 생략'
     elif ! has_accelerator nvidia; then
         write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
+    elif (( ! install_nccl )) && [[ ! -x $nccl ]]; then
+        write_result 28_nccl not_collected 'NCCL 미설치 옵션(--no-cuda/--no-nccl)으로 NCCL 시험 생략'
     elif (( selected_gpu_count >= 2 )); then
         if [[ -x $nccl ]]; then
             collect_nccl_comparison

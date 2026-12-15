@@ -4,21 +4,24 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 
 usage() {
-    printf 'Usage: sudo bash setup-inspection.sh [--no-reboot] [--install-docker] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
+    printf 'Usage: sudo bash setup-inspection.sh [--no-reboot] [--install-docker] [--no-cuda|--no-nccl] [DRIVER_VERSION[-VARIANT]] [CUDA_MAJOR.MINOR[.PATCH]]\n'
     printf 'Targets: Ubuntu 22.04/24.04/26.04, Linux Mint 21.x, Rocky Linux 9.8 and RHEL 9.8 (x86_64).\n'
     printf 'Defaults: newest NVIDIA Open driver and CUDA Toolkit in the configured repositories.\n'
     printf 'Use latest in either position to select that version automatically.\n'
     printf 'Requires configured OS and NVIDIA repositories. On unsubscribed RHEL use local OS repositories.\n'
     printf 'Detects PCI accelerators and installs matching drivers and storage tools, then clones inspection projects.\n'
     printf 'Use --install-docker to install Docker and, on NVIDIA systems, the NVIDIA Container Toolkit.\n'
+    printf 'Use --no-cuda to install only the NVIDIA driver (no CUDA Toolkit, no NCCL), or --no-nccl to skip NCCL.\n'
     printf 'Logs are saved under the checkout’s logs/ directory by default.\n'
 }
 
 reboot_after_setup=1 install_docker=0
+nvidia_flags=()
 while (( $# )); do
     case "$1" in
         --no-reboot) reboot_after_setup=0 ;;
         --install-docker) install_docker=1 ;;
+        --no-cuda|--no-nccl) nvidia_flags+=("$1") ;;
         --help|-h) usage; exit 0 ;;
         *) break ;;
     esac
@@ -93,7 +96,12 @@ if grep -q '^unsupported:' <<< "$accelerators"; then
     exit 2
 fi
 if has_accelerator nvidia; then
-    run_stage 'Installing the NVIDIA driver, CUDA Toolkit and NCCL' bash "$script_dir/install-nvidia.sh" --non-interactive "$@"
+    nvidia_stage='Installing the NVIDIA driver, CUDA Toolkit and NCCL'
+    case " ${nvidia_flags[*]} " in
+        *' --no-cuda '*) nvidia_stage='Installing the NVIDIA driver only (--no-cuda)' ;;
+        *' --no-nccl '*) nvidia_stage='Installing the NVIDIA driver and CUDA Toolkit (--no-nccl)' ;;
+    esac
+    run_stage "$nvidia_stage" bash "$script_dir/install-nvidia.sh" --non-interactive "${nvidia_flags[@]}" "$@"
 elif (( $# )); then
     printf 'NVIDIA/CUDA versions were specified, but no NVIDIA GPU was detected.\n' >&2
     exit 2
