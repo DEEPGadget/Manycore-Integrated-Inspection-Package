@@ -77,7 +77,7 @@ dash_alive() {
 # burn_dashboard_loop <work> <nvidia> <gpu_pid> <cpu_pid> <mem_pid> <disk_pid>
 burn_dashboard_loop() {
     local work=$1 nvidia=$2 gpu_pid=$3 cpu_pid=$4 mem_pid=$5 disk_pid=$6
-    local tty=0 start=$SECONDS el rem pct rows prev=0 line hdr cpu nvme nvme_max=-1 cpu_max=-1 last_note=-30
+    local last_volts= tty=0 start=$SECONDS el rem pct rows prev=0 line hdr cpu nvme nvme_max=-1 cpu_max=-1 last_note=-30
     local -a frame=()
     local -A gmax=() tflops=() peak=()
     local c_r=$'\e[31m' c_g=$'\e[32m' c_y=$'\e[33m' c_c=$'\e[36m' c_d=$'\e[2m' c_b=$'\e[1m' c0=$'\e[0m'
@@ -101,7 +101,7 @@ burn_dashboard_loop() {
         for line in ${nvme//\// }; do (( line > nvme_max )) && nvme_max=$line; done
         frame=()
         frame+=("$rule")
-        frame+=(" ${c_c}DEEPGadget SW 검수 번인${c0} · ${c_b}${serial:-$(hostname)}${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
+        frame+=(" ${c_c}DEEPGadget SW 검수 번인${c0} · ${c_b}$( [[ -n ${serial:-} && $serial != unknown ]] && printf '%s' "$serial" || hostname)${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
         frame+=(" $(dash_bar "$pct" 46) ${pct}%")
         frame+=("$rule")
         if (( nvidia )); then
@@ -154,7 +154,10 @@ burn_dashboard_loop() {
             line+="${c_d}부하 없음${c0}"
         fi
         frame+=("$line")
-        local vname vval vstat vcol vitem vline= vcount=0 vbad=0
+        local vname vval vstat vcol vitem vline= vcount=0 vbad=0 volts
+        # BMC 조회가 파일을 다시 쓰는 동안엔 비어 보일 수 있어 마지막으로 읽은 값을 유지한다
+        volts=$(dash_bmc_voltages "$work/dimm-ipmi-load.txt")
+        if [[ -n $volts ]]; then last_volts=$volts; fi
         while IFS=$'\t' read -r vname vval vstat; do
             [[ -n $vname ]] || continue
             vcol=$c_g
@@ -174,7 +177,7 @@ burn_dashboard_loop() {
             fi
             vline+=$vitem
             vcount=$((vcount+1))
-        done < <(dash_bmc_voltages "$work/dimm-ipmi-load.txt")
+        done <<< "$last_volts"
         if (( vcount )); then
             (( vcount > 15 )) && vline+="  ${c_d}외 $((vcount-15))개${c0}"
             frame+=("$vline")
@@ -190,6 +193,8 @@ burn_dashboard_loop() {
         if (( tty )); then
             (( prev > 0 )) && printf '\e[%dA' "$prev" >&3
             for line in "${frame[@]}"; do printf '%s\e[K\n' "$line" >&3; done
+            # 줄 수가 줄면 앞 프레임의 남은 줄을 지운다(아래로 밀린 줄이 겹쳐 보이지 않게)
+            printf '\e[J' >&3
             prev=${#frame[@]}
         fi
         if (( el - last_note >= 30 )); then

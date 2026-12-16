@@ -3,10 +3,13 @@ dimm_snapshot() {
     local work=$1 phase=$2 stamp source
     stamp=$(timestamp)
     source="$work/dimm-ipmi-$phase.txt"
-    if ! LC_ALL=C timeout -k 2 10 ipmitool sensor </dev/null > "$source" 2>> "$work/dimm-ipmi.stderr"; then
+    # 다른 곳(번인 화면)이 같은 파일을 읽으므로 다 받은 뒤 한 번에 바꾼다
+    if ! LC_ALL=C timeout -k 2 10 ipmitool sensor </dev/null > "$source.tmp" 2>> "$work/dimm-ipmi.stderr"; then
+        rm -f -- "$source.tmp"
         printf '%s: ipmitool sensor 조회 실패\n' "$stamp" >> "$work/dimm-ipmi.stderr"
         return 1
     fi
+    mv -f -- "$source.tmp" "$source" || return 1
     awk -F'|' -v stamp="$stamp" -v phase="$phase" '
       {
         for (i=1; i<=3; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
