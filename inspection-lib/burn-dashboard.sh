@@ -52,6 +52,20 @@ dash_cpu_temp() {
         END {if (f) printf "%d", m}'
 }
 
+# BMC 전압: 번인 중 DIMM 온도 감시가 5초마다 받아 두는 ipmitool sensor 출력을 다시 쓴다(BMC 추가 조회 없음).
+# 출력: "이름<TAB>값<TAB>상태" (상태 ok / nc / cr / nr …) — 임계값을 벗어난 것부터
+dash_bmc_voltages() {
+    local source=$1
+    [[ -s $source ]] || return 0
+    awk -F'|' '
+        {for (i=1; i<=4; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)}
+        tolower($3) ~ /^volts?$/ && $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
+            row=sprintf("%s\t%.2f\t%s", $1, $2+0, tolower($4))
+            if (tolower($4) == "ok") ok[++n]=row; else print row
+        }
+        END {for (i=1; i<=n; i++) print ok[i]}' "$source"
+}
+
 dash_alive() {
     local pid
     for pid in "$@"; do
@@ -140,6 +154,34 @@ burn_dashboard_loop() {
             line+="${c_d}부하 없음${c0}"
         fi
         frame+=("$line")
+        local vname vval vstat vcol vitem vline= vcount=0 vbad=0
+        while IFS=$'\t' read -r vname vval vstat; do
+            [[ -n $vname ]] || continue
+            vcol=$c_g
+            case "$vstat" in
+                ok) ;;
+                nc) vcol=$c_y; vbad=1 ;;
+                cr|nr|lcr|ucr|lnr|unr) vcol=$c_r; vbad=1 ;;
+                *) vcol=$c_d ;;
+            esac
+            printf -v vitem '%s %s%s%s' "$vname" "$vcol" "$vval" "$c0"
+            if (( vcount >= 15 )); then vcount=$((vcount+1)); continue; fi
+            if (( vcount && vcount % 5 == 0 )); then frame+=("$vline"); vline=; fi
+            if [[ -z $vline ]]; then
+                if (( vcount )); then vline='       '; else vline=" ${c_b}BMC V${c0} "; fi
+            else
+                vline+='  ·  '
+            fi
+            vline+=$vitem
+            vcount=$((vcount+1))
+        done < <(dash_bmc_voltages "$work/dimm-ipmi-load.txt")
+        if (( vcount )); then
+            (( vcount > 15 )) && vline+="  ${c_d}외 $((vcount-15))개${c0}"
+            frame+=("$vline")
+            if (( vbad )); then frame+=("       ${c_y}임계값 벗어난 전압 있음 · burnin/dimm-ipmi-load.txt 확인${c0}"); fi
+        else
+            frame+=(" ${c_b}BMC V${c0} ${c_d}전압 센서 읽는 중 또는 없음${c0}")
+        fi
         if [[ -s $work/thermal-stop.log ]]; then
             frame+=(" ${c_r}$(head -n 1 -- "$work/thermal-stop.log")${c0}")
         fi
