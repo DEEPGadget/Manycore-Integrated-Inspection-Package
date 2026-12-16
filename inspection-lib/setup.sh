@@ -14,7 +14,7 @@ save_options() {
     if (( ! install_cuda )); then flags+=(--no-cuda); elif (( ! install_nccl )); then flags+=(--no-nccl); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
-        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --rngd-tool-dir "$rngd_tool_dir" \
+        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
@@ -272,7 +272,11 @@ prepare_tests() {
                 write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다. 설치하거나 --fio FILE을 지정하세요.'
                 return 1
             fi
-            printf 'NVMe 부하 fio: %s\n' "${fio_bin:-$(command -v fio)}" >&2
+            if [[ ! -r $(fio_profile_file) ]]; then
+                write_result "${prepare_item:-00_prepare}" error "fio 프로필을 찾지 못했습니다. $(fio_profile_file)"
+                return 1
+            fi
+            printf 'NVMe 부하 fio: %s · 프로필 %s\n' "${fio_bin:-$(command -v fio)}" "$(fio_profile_file)" >&2
             nvme_burn=1
         fi
     fi

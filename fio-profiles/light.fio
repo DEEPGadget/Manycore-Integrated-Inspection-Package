@@ -1,0 +1,12 @@
+; 가벼운 부하(예전 기본) — 1GiB 파일, 128k 랜덤 혼합, QD1, 동기 입출력
+; 형식은 heat.fio 머리말 참고
+[global]
+direct=1
+time_based=1
+runtime={RUNTIME}
+size=1G
+bs=128k
+iodepth=1
+
+[@randrw]
+rw=randrw

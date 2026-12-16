@@ -1,0 +1,34 @@
+; 다양한 부하를 차례로 — 순차 읽기·쓰기(1M), 랜덤 읽기·쓰기(4k), 랜덤 혼합 70/30(4k)
+; 번인 시간을 5단계로 나눠 돈다. 형식은 heat.fio 머리말 참고
+[global]
+ioengine={IOENGINE}
+direct=1
+time_based=1
+runtime={RUNTIME}
+size={TARGET_SIZE}
+iodepth=32
+numjobs=4
+norandommap=1
+randrepeat=0
+refill_buffers=1
+
+[@seqread]
+rw=read
+bs=1M
+
+[@seqwrite]
+rw=write
+bs=1M
+
+[@randread]
+rw=randread
+bs=4k
+
+[@randwrite]
+rw=randwrite
+bs=4k
+
+[@randrw]
+rw=randrw
+rwmixread=70
+bs=4k

@@ -61,6 +61,8 @@ usage() {
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
   --fio FILE              NVMe 부하에 쓸 fio 실행 파일 지정 (기본 PATH의 fio)
+  --fio-profile NAME|FILE NVMe 부하 fio 프로필: heat(기본, 발열 최대화) | mixed(순차·랜덤 5단계) | light(예전 가벼운 부하)
+                          또는 프로필 파일 경로 (fio-profiles/ 참고)
 
   소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
@@ -70,7 +72,7 @@ EOF
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 case_id= serial= os_context= output="$manycore_result_dir" scratch= result_group=
-driver= cuda= burnin= nccl= fio_bin= gadget_dir=
+driver= cuda= burnin= nccl= fio_bin= fio_profile= gadget_dir=
 rngd_tool_dir=
 setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
@@ -150,6 +152,7 @@ parse_options() {
                 field=rngd_tool_dir ;;
             --sn) field=serial ;;
             --fio) field=fio_bin ;;
+            --fio-profile) field=fio_profile ;;
             --gpus) field=burn_gpus ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
             --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--idle-seconds)
@@ -293,7 +296,7 @@ apply_resume_test_options() {
         case "$1" in
             --burning) explicit_burning=1; overrides+=("$1" "$2") ;;
             --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
-            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch|--fio)
+            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
                 overrides+=("$1" "$2") ;;
             --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
             --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
@@ -428,6 +431,11 @@ normalize_inspection_paths() {
     [[ -z $burnin ]] || burnin=$(realpath -m -- "$burnin")
     [[ -z $nccl ]] || nccl=$(realpath -m -- "$nccl")
     [[ -z $fio_bin ]] || fio_bin=$(realpath -m -- "$fio_bin")
+    if [[ $fio_profile == */* || $fio_profile == *.fio ]]; then
+        fio_profile=$(realpath -m -- "$fio_profile")
+    elif [[ -n $fio_profile && ! $fio_profile =~ ^[A-Za-z0-9_-]+$ ]]; then
+        die '--fio-profile에는 heat, mixed, light 같은 이름이나 .fio 파일 경로를 지정하세요.'
+    fi
 }
 
 mode=${1:-start}

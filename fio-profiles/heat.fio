@@ -1,0 +1,32 @@
+; NVMe 발열 최대화 (기본 프로필)
+; - 디스크마다 순차 1M 쓰기 + 쓰기 70% 랜덤 128k 혼합을 동시에, 각각 QD32 x 4 작업
+; - 파일은 SLC 캐시를 넘도록 크게(빈 공간의 20%, 최대 64GiB) 잡는다. 작업 폴더는 번인이 끝나면 검수가 지운다
+; - 마운트 안 된 원시 디스크는 지우지 않도록 읽기(순차·랜덤)로 바꿔 돈다
+;
+; 프로필 형식(run-inspection.sh가 디스크마다 펼친다)
+;   [@이름]  새 단계 — 앞 단계가 끝나야 시작(stonewall)
+;   [+이름]  바로 앞 단계와 동시에 도는 작업
+;   {IOENGINE} io_uring > libaio > psync 중 이 fio가 지원하는 것
+;   {RUNTIME}  번인 시간을 단계 수로 나눈 초 / {TARGET_SIZE} 디스크별 작업 파일 크기
+;   sqthread_poll·hipri 줄은 io_uring이 아니면 빠진다
+[global]
+ioengine={IOENGINE}
+direct=1
+time_based=1
+runtime={RUNTIME}
+size={TARGET_SIZE}
+iodepth=32
+numjobs=4
+norandommap=1
+randrepeat=0
+refill_buffers=1
+sqthread_poll=1
+
+[@seqwrite]
+rw=write
+bs=1M
+
+[+randrw]
+rw=randrw
+rwmixwrite=70
+bs=128k

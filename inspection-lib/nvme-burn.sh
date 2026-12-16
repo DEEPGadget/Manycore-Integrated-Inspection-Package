@@ -83,14 +83,62 @@ select_nvme_burn_mounts() {
     (( ${#nvme_mounts[@]} > 0 ))
 }
 
+# fio 프로필: 이름(fio-profiles/<이름>.fio) 또는 파일 경로. 기본 heat(발열 최대화).
+fio_profile_file() {
+    local profile=${fio_profile:-heat}
+    if [[ $profile == */* || $profile == *.fio ]]; then
+        printf '%s\n' "$profile"
+    else
+        printf '%s/fio-profiles/%s.fio\n' "$script_dir" "$profile"
+    fi
+}
+
+# 이 fio가 지원하는 비동기 엔진 중 가장 빠른 것
+fio_best_engine() {
+    local engines engine
+    engines=$("${fio_bin:-fio}" --enghelp 2>/dev/null) || engines=
+    for engine in io_uring libaio; do
+        if grep -Eq "^[[:space:]]*$engine[[:space:]]*$" <<< "$engines"; then
+            printf '%s\n' "$engine"
+            return 0
+        fi
+    done
+    printf 'psync\n'
+}
+
+# 작업 파일 크기: 빈 공간의 20%, 최대 64GiB, 최소 1GiB (MiB 단위)
+fio_target_size() {
+    local directory=$1 free_mib size
+    free_mib=$(df -PBM -- "$directory" | awk 'NR==2 {sub(/M$/, "", $4); print $4}') || free_mib=0
+    [[ $free_mib =~ ^[0-9]+$ ]] || free_mib=0
+    size=$(( free_mib / 5 ))
+    (( size <= 65536 )) || size=65536
+    (( size >= 1024 )) || size=1024
+    printf '%sM\n' "$size"
+}
+
+# 원시 디스크는 지우지 않게 읽기로 바꾼다
+fio_read_only_body() {
+    sed -E \
+        -e 's/^(rw|readwrite)=(write|read|rw|readwrite)$/rw=read/' \
+        -e 's/^(rw|readwrite)=(randwrite|randread|randrw|randtrim|trimwrite)$/rw=randread/' \
+        -e '/^(rwmixread|rwmixwrite|size)=/d'
+}
+
 write_nvme_burn_jobs() {
-    local jobfile=$1 target disk partition mount work mounted
-    printf '[global]\nsize=1G\ndirect=1\nbs=128k\niodepth=1\ntime_based=1\nruntime=%s\n' "$burn_seconds" > "$jobfile" || return
+    local jobfile=$1 target disk partition mount work mounted profile engine line kind name
+    local global= body= phase_count=0 runtime first index job_body target_size
+    local -a target_names=() target_files=() target_modes=() sec_kinds=() sec_names=() sec_bodies=()
+    profile=$(fio_profile_file) || return
+    if [[ ! -r $profile ]]; then
+        printf 'fio 프로필을 찾지 못했습니다. %s\n' "$profile" >&2
+        return 1
+    fi
     for target in "${nvme_mounts[@]}"; do
         IFS=$'\t' read -r disk partition mount <<< "$target"
         if [[ $mount == - ]]; then
             [[ -b $disk ]] || return 1
-            printf '\n[%s]\nrw=randread\nallow_file_create=0\nfilename=%s\n' "${disk##*/}" "$disk" >> "$jobfile" || return
+            target_names+=("${disk##*/}"); target_files+=("$disk"); target_modes+=(ro)
             printf 'NVMe 부하 대상 %s · 읽기 전용\n' "$disk" >&2
             continue
         fi
@@ -107,14 +155,82 @@ write_nvme_burn_jobs() {
             work=$(mktemp -d -- "$mount/sw-inspect-fio.XXXXXXXX") || return
         fi
         scratch_runs+=("$work")
-        printf '\n[%s]\nrw=randrw\nfilename=%s/benchmark\n' "${disk##*/}" "$work" >> "$jobfile" || return
+        target_names+=("${disk##*/}"); target_files+=("$work/benchmark"); target_modes+=(rw)
         printf 'NVMe 부하 대상 %s · %s\n' "$disk" "$mount" >&2
+    done
+    # 프로필 읽기: [@이름] 새 단계, [+이름] 앞 단계와 동시
+    kind=
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        if [[ $line =~ ^\[([@+])([A-Za-z0-9_.-]+)\][[:space:]]*$ ]]; then
+            if [[ -n $kind ]]; then sec_bodies+=("$body"); fi
+            kind=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} body=
+            if [[ $kind == @ ]]; then phase_count=$(( phase_count + 1 )); fi
+            if [[ $kind == + && $phase_count == 0 ]]; then phase_count=1; fi
+            sec_kinds+=("$kind"); sec_names+=("$name")
+        elif [[ -n $kind ]]; then
+            [[ $line =~ ^[[:space:]]*([;#].*)?$ ]] || body+=$line$'\n'
+        elif [[ ! $line =~ ^[[:space:]]*[\;#] ]]; then
+            global+=$line$'\n'
+        fi
+    done < "$profile"
+    if [[ -n $kind ]]; then sec_bodies+=("$body"); fi
+    if (( ! ${#sec_names[@]} )); then
+        printf 'fio 프로필에 [@이름] 작업이 없습니다. %s\n' "$profile" >&2
+        return 1
+    fi
+    runtime=$(( burn_seconds / phase_count ))
+    (( runtime >= 1 )) || runtime=1
+    engine=$(fio_best_engine)
+    local wants_size=0
+    if grep -q '^size={TARGET_SIZE}' <<< "$global"; then
+        wants_size=1
+        global=$(sed '/^size={TARGET_SIZE}/d' <<< "$global")$'\n'
+    fi
+    global=${global//\{IOENGINE\}/$engine}
+    global=${global//\{RUNTIME\}/$runtime}
+    if [[ $engine != io_uring ]]; then
+        global=$(sed -E '/^(sqthread_poll|hipri)=/d' <<< "$global")$'\n'
+    fi
+    printf '; 프로필 %s · 엔진 %s · 단계 %s개 x %s초\n%s' "$profile" "$engine" "$phase_count" "$runtime" "$global" > "$jobfile" || return
+    printf 'NVMe fio 프로필 %s · 엔진 %s · 단계 %s개 x %s초\n' "${profile##*/}" "$engine" "$phase_count" "$runtime" >&2
+    for index in "${!sec_names[@]}"; do
+        first=1
+        for target in "${!target_names[@]}"; do
+            job_body=${sec_bodies[index]}
+            if [[ ${target_modes[target]} == ro ]]; then
+                job_body=$(fio_read_only_body <<< "$job_body")$'\nallow_file_create=0\n'
+                target_size=100%
+            else
+                target_size=$(fio_target_size "${target_files[target]%/*}")
+            fi
+            job_body=${job_body//\{TARGET_SIZE\}/$target_size}
+            job_body=${job_body//\{RUNTIME\}/$runtime}
+            {
+                printf '\n[%s:%s]\n' "${target_names[target]}" "${sec_names[index]}"
+                if (( index > 0 && first )) && [[ ${sec_kinds[index]} == @ ]]; then printf 'stonewall\n'; fi
+                if [[ ${target_modes[target]} == ro ]]; then
+                    printf 'size=100%%\n'
+                elif (( wants_size )); then
+                    printf 'size=%s\n' "$target_size"
+                fi
+                printf '%s' "$job_body"
+                printf 'filename=%s\n' "${target_files[target]}"
+            } >> "$jobfile" || return
+            first=0
+        done
     done
 }
 
 nvme_burn_view() {
-    jq -er --argjson count "${#nvme_mounts[@]}" '.jobs | select(length==$count and all(.error==0)) |
-        "NVMe | 부하 유형 | 읽기 MiB/s | 쓰기 MiB/s",
-        (.[] | [.jobname, (.["job options"].rw // "-"), (.read.bw_bytes / 1048576),
-            (.write.bw_bytes / 1048576)] | map(tostring) | join(" | "))'
+    # 작업 이름 = <디스크>:<단계>. 같은 디스크·단계의 동시 작업(numjobs)은 대역폭을 더한다.
+    jq -er --argjson count "${#nvme_mounts[@]}" '
+        .jobs | select(all(.error==0)) | to_entries | map(.value + {order: .key}) |
+        map(. + {disk: ((.jobname // "-") | split(":")[0]), phase: ((.jobname // "-") | split(":")[1] // "-")}) |
+        select(([.[].disk] | unique | length) == $count) |
+        "NVMe | 단계 | 부하 유형 | 읽기 MiB/s | 쓰기 MiB/s",
+        (group_by([.disk, .phase]) | sort_by(.[0].disk, .[0].order)[] |
+            [.[0].disk, .[0].phase, (.[0]["job options"].rw // "-"),
+             (((map(.read.bw_bytes) | add) / 1048576 * 10 | round) / 10),
+             (((map(.write.bw_bytes) | add) / 1048576 * 10 | round) / 10)] | map(tostring) | join(" | "))'
 }
