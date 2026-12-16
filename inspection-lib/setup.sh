@@ -228,7 +228,11 @@ prepare_tests() {
             return 1
         fi
     fi
-    if (( burn_cpu )); then required+=(stress sensors); fi
+    if (( burn_cpu )); then
+        required+=(sensors)
+        # CPU·RAM 부하는 stress-ng를 쓰고, 없으면 stress로 돈다
+        have stress-ng || required+=(stress)
+    fi
     if [[ $burning != cpu-only ]] && has_accelerator nvidia; then
         required+=(nvidia-smi)
         if (( burn_gpu && ! burn_cpu )); then required+=(sensors); fi

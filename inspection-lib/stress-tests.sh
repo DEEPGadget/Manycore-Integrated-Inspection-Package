@@ -47,6 +47,23 @@ collect_nccl_comparison() {
     rm -f -- "$stdout" "$stderr"
     write_result 28_nccl "$status" "$report" "$raw"
 }
+# CPU 부하: RAM 시험과 같은 도구(stress-ng)로, RAM 워커가 쓰는 코어를 뺀 나머지 코어에 행렬곱 부하.
+# stress-ng가 없으면 예전처럼 stress -c 코어 수.
+cpu_test_command() {
+    local cores
+    cores=$(nproc 2>/dev/null) || cores=1
+    if have stress-ng; then
+        cpu_workers=$(( cores - ${memory_workers:-0} ))
+        (( cpu_workers >= 1 )) || cpu_workers=1
+        cpu_tool=stress-ng
+        cpu_load=(stress-ng --cpu "$cpu_workers" --cpu-method matrixprod --metrics-brief --timeout "${burn_seconds}s")
+    else
+        cpu_workers=$cores
+        cpu_tool=stress
+        cpu_load=(stress -c "$cpu_workers" -t "$burn_seconds")
+    fi
+}
+
 # RAM 시험: 여러 워커로 나눠 대역폭을 쓰고, stress-ng가 있으면 쓴 값을 다시 읽어 검증한다.
 # 워커 수 = 코어 수/4 (2~16), 워커마다 할당량을 나눠 갖는다. CPU 부하(stress -c)와 동시에 돈다.
 memory_test_command() {
@@ -346,7 +363,8 @@ run_burnin() {
         workloads+=("$burn_pid")
     fi
     if (( burn_cpu )) && { (( ! nvidia )) || [[ -z $burnin ]]; }; then
-        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" stress -c "$(nproc)" -t "$burn_seconds" \
+        cpu_test_command
+        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${cpu_load[@]}" \
             </dev/null > "$work/cpu.log" 2>&1 &
         cpu_pid=$!
         active+=("$cpu_pid")
@@ -480,7 +498,7 @@ run_burnin() {
     if (( nvidia )); then gpu_result=$burn_rc; fi
     printf '[동시 부하 종료] GPU %s · RAM %s · 디스크 %s\n' "$gpu_result" "$mem_result" "$disk_result" >&2
     if [[ -n $cpu_pid ]]; then printf '[동시 부하 종료] CPU %s\n' "$cpu_rc" >&2; fi
-    if [[ -n $cpu_pid ]]; then extra+=$'\n'"CPU 부하 종료 코드: $cpu_rc"; fi
+    if [[ -n $cpu_pid ]]; then extra+=$'\n'"CPU 부하: ${cpu_tool:-stress} ${cpu_workers:-} threads · 종료 코드: $cpu_rc"; fi
     write_result 25_burnin "$status" "$(printf '검수 유형: %s | 동시 부하: %s\nGPU 버닝 대상: %s\n요청 시간: %s초\n버닝 종료 코드 %s | Memory %s | Disk %s\n%s\n\n%s%s' \
         "$release_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
         "$ram_plan" "$thermal" "$extra")" raw/25_burnin.log

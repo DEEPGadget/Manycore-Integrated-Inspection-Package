@@ -135,7 +135,7 @@ burn_dashboard_loop() {
         fi
         line=" ${c_b}CPU${c0}   ${cpu:--}°C (max ${cpu_max/#-1/-}°C)   "
         if [[ -n $cpu_pid ]]; then
-            if dash_alive "$cpu_pid"; then line+="stress $(nproc) threads"; else line+="${c_d}부하 끝${c0}"; fi
+            if dash_alive "$cpu_pid"; then line+="${cpu_tool:-stress} ${cpu_workers:-$(nproc)} threads"; [[ ${cpu_tool:-} == stress-ng ]] && line+=" · matrixprod"; else line+="${c_d}부하 끝${c0}"; fi
         else
             line+="${c_d}부하 없음${c0}"
         fi
