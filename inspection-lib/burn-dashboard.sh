@@ -142,7 +142,13 @@ burn_dashboard_loop() {
         frame+=("$line")
         line=" ${c_b}RAM${c0}   "
         if [[ -n $mem_pid ]]; then
-            if dash_alive "$mem_pid"; then line+="${memory_allocation_mib:-?} MiB 할당 시험 중"; else line+="${c_d}시험 끝${c0}"; fi
+            if dash_alive "$mem_pid"; then
+                line+="${memory_allocation_mib:-?} MiB · ${memory_tool:-stress} 워커 ${memory_workers:-1}개"
+                [[ ${memory_tool:-} == stress-ng ]] && line+=" · 쓰기 후 검증"
+                if [[ -r $work/memory.log ]] && grep -Eq '^stress-ng: fail:' "$work/memory.log"; then line+="  ${c_r}검증 오류 발생${c0}"; fi
+            else
+                line+="${c_d}시험 끝${c0}"
+            fi
         else
             line+="${c_d}생략${c0}"
         fi

@@ -47,8 +47,40 @@ collect_nccl_comparison() {
     rm -f -- "$stdout" "$stderr"
     write_result 28_nccl "$status" "$report" "$raw"
 }
+# RAM 시험: 여러 워커로 나눠 대역폭을 쓰고, stress-ng가 있으면 쓴 값을 다시 읽어 검증한다.
+# 워커 수 = 코어 수/4 (2~16), 워커마다 할당량을 나눠 갖는다. CPU 부하(stress -c)와 동시에 돈다.
+memory_test_command() {
+    local cores
+    cores=$(nproc 2>/dev/null) || cores=2
+    memory_workers=$(( cores / 4 ))
+    (( memory_workers < 2 )) && memory_workers=2
+    (( memory_workers > 16 )) && memory_workers=16
+    memory_worker_mib=$(( memory_allocation_mib / memory_workers ))
+    (( memory_worker_mib >= 1 )) || memory_worker_mib=1
+    if have stress-ng; then
+        memory_tool=stress-ng
+        mem=(stress-ng --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep
+            --vm-method all --verify --metrics-brief)
+    else
+        memory_tool=stress
+        mem=(stress --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep)
+    fi
+}
+
 memory_test_view() {
+    local log="$run_dir/burnin/memory.log" errors=0 failed=-
     printf '요청 시간: %s초\n종료 코드: %s\n' "$burn_seconds" "${1:-0}"
+    printf '시험 도구: %s · 워커 %s개 x %s MiB\n' "${memory_tool:-stress}" "${memory_workers:-1}" "${memory_worker_mib:-$memory_allocation_mib}"
+    if [[ ${memory_tool:-stress} == stress-ng ]]; then
+        if [[ -r $log ]]; then
+            # stress-ng: 검증 오류는 'fail:' 등급 줄로, 끝에 'failed: N'(실패한 워커 수)으로 남는다
+            errors=$(grep -Ec '^stress-ng: fail:' "$log") || errors=0
+            failed=$(sed -nE 's/.*\] failed: ([0-9]+).*/\1/p' "$log" | tail -n 1)
+        fi
+        printf '검증: 쓰기 후 다시 읽어 비교 (--verify) · 오류 %s건 · 실패한 워커 %s개\n' "$errors" "${failed:--}"
+    else
+        printf '검증: 없음 (stress-ng 미설치 · 쓰기 부하만)\n'
+    fi
     memory_plan_summary
 }
 
@@ -655,7 +687,7 @@ run_stress_tests() {
         fi
     fi
     if (( burn_cpu )); then
-        mem=(stress --vm 1 --vm-bytes "${memory_allocation_mib}M" --vm-keep)
+        memory_test_command
     else
         write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
     fi

@@ -84,7 +84,7 @@ esac
 
 packages=(git)
 if [[ $mode == packages || -v selected[gadget-burn] ]]; then
-    packages+=(sudo stress nvme-cli ipmitool pciutils usbutils dmidecode infiniband-diags
+    packages+=(sudo stress stress-ng nvme-cli ipmitool pciutils usbutils dmidecode infiniband-diags
         ethtool util-linux fio "${inspection_packages[@]}")
 fi
 if [[ -v selected[deepgadget-log-grabber] ]]; then

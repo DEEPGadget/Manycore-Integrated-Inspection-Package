@@ -712,6 +712,9 @@ jq -e '.burning=="off" and .items["25_burnin"].status=="not_collected"
 unset MOCK_LOAD_TRACE
 
 export MOCK_BURN_MASK_TRACE="$base/gpu-mask" MOCK_RAM_TRACE="$base/ram-args"
+ram_workers=$(( $(nproc) / 4 ))
+if [ "$ram_workers" -lt 2 ]; then ram_workers=2; fi
+if [ "$ram_workers" -gt 16 ]; then ram_workers=16; fi
 for target in all 1,3; do
     : > "$MOCK_BURN_MASK_TRACE"
     : > "$MOCK_RAM_TRACE"
@@ -729,7 +732,7 @@ for target in all 1,3; do
     awk '/RAM 용량 기준:/ {if ($4*80/100 < $8 || int($4*80/100) != $8 || $13 > $8 || $13 <= 0) exit 1; found=1}
          END {if (!found) exit 1}' "$profile/25_burnin.log"
     allocated=$(sed -nE 's/.*부하 할당: ([0-9]+) MiB/\1/p' "$profile/25_burnin.log")
-    test "$(grep -c -- "--vm-bytes ${allocated}M --vm-keep --timeout 3s" "$MOCK_RAM_TRACE")" -eq 1
+    test "$(grep -c -- "--vm $ram_workers --vm-bytes $((allocated / ram_workers))M --vm-keep --timeout 3s" "$MOCK_RAM_TRACE")" -eq 1
 done
 : > "$MOCK_BURN_MASK_TRACE"
 code=0
@@ -742,7 +745,7 @@ test ! -s "$MOCK_BURN_MASK_TRACE"
 MOCK_GPU_COUNT=1 bash /work/run-inspection.sh collect --case-id single --sn single --os-context test \
     --output "$base/gpu-targets" --release-type ADD --run-tests --gpus 0 --memory-mib 64 \
     --burnin "$base/bin/burnin" --nccl "$base/bin/nccl" --burn-seconds 3 --idle-seconds 0
-test "$(grep -c -- '--vm-bytes 64M --vm-keep --timeout 3s' "$MOCK_RAM_TRACE")" -eq 1
+test "$(grep -c -- "--vm $ram_workers --vm-bytes $((64 / ram_workers))M --vm-keep --timeout 3s" "$MOCK_RAM_TRACE")" -eq 1
 jq -e '.items["25_burnin"].status=="collected" and .items["28_nccl"].status=="not_collected"' \
     "$base/gpu-targets/inspection_single/raw"/*/manifest.json
 unset MOCK_BURN_MASK_TRACE MOCK_RAM_TRACE
