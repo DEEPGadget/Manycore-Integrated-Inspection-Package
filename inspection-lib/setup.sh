@@ -14,7 +14,7 @@ save_options() {
     if (( ! install_cuda )); then flags+=(--no-cuda); elif (( ! install_nccl )); then flags+=(--no-nccl); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
-        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --rngd-tool-dir "$rngd_tool_dir" \
+        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
@@ -263,10 +263,16 @@ prepare_tests() {
             return 1
         fi
         if (( nvme_rc == 0 )); then
-            if ! have fio; then
-                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다.'
+            if [[ -n $fio_bin ]]; then
+                if [[ ! -f $fio_bin || ! -x $fio_bin ]]; then
+                    write_result "${prepare_item:-00_prepare}" error "지정한 fio 실행 파일을 찾지 못했습니다. $fio_bin"
+                    return 1
+                fi
+            elif ! have fio; then
+                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다. 설치하거나 --fio FILE을 지정하세요.'
                 return 1
             fi
+            printf 'NVMe 부하 fio: %s\n' "${fio_bin:-$(command -v fio)}" >&2
             nvme_burn=1
         fi
     fi

@@ -325,7 +325,7 @@ run_burnin() {
     fi
     if (( ${nvme_burn:-0} )); then
         profile+=" + NVMe ${#nvme_mounts[@]}개"
-        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" fio --output-format=json "$work/nvme.fio" \
+        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${fio_bin:-fio}" --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
         active+=("$disk_pid")

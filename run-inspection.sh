@@ -60,6 +60,7 @@ usage() {
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
+  --fio FILE              NVMe 부하에 쓸 fio 실행 파일 지정 (기본 PATH의 fio)
 
   소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
@@ -69,7 +70,7 @@ EOF
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 case_id= serial= os_context= output="$manycore_result_dir" scratch= result_group=
-driver= cuda= burnin= nccl= gadget_dir=
+driver= cuda= burnin= nccl= fio_bin= gadget_dir=
 rngd_tool_dir=
 setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
@@ -148,6 +149,7 @@ parse_options() {
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 field=rngd_tool_dir ;;
             --sn) field=serial ;;
+            --fio) field=fio_bin ;;
             --gpus) field=burn_gpus ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
             --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--idle-seconds)
@@ -291,7 +293,7 @@ apply_resume_test_options() {
         case "$1" in
             --burning) explicit_burning=1; overrides+=("$1" "$2") ;;
             --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
-            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch)
+            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch|--fio)
                 overrides+=("$1" "$2") ;;
             --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
             --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
@@ -425,6 +427,7 @@ normalize_inspection_paths() {
     [[ -z $scratch ]] || scratch=$(realpath -m -- "$scratch")
     [[ -z $burnin ]] || burnin=$(realpath -m -- "$burnin")
     [[ -z $nccl ]] || nccl=$(realpath -m -- "$nccl")
+    [[ -z $fio_bin ]] || fio_bin=$(realpath -m -- "$fio_bin")
 }
 
 mode=${1:-start}
