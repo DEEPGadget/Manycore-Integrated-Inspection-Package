@@ -47,7 +47,7 @@ thermal_watch() {
         if [[ -z $sample ]]; then
             if [[ $previous != missing ]]; then
                 printf '[%s] %s 온도 미수집\n' "$(timestamp)" "$sensor" >> "$work/thermal-monitor.log" || :
-                if [[ $sensor == CPU ]]; then printf '[버닝] CPU 온도 미수집\n' >&2 || :; fi
+                if [[ $sensor == CPU && ${burn_quiet:-0} != 1 ]]; then printf '[버닝] CPU 온도 미수집\n' >&2 || :; fi
             fi
             previous=missing
             continue
@@ -58,7 +58,7 @@ thermal_watch() {
                 NF==2 && (!found || $2+0>peak+0) {found=1; name=$1; peak=$2}
                 END {if (found) print name " " peak " °C"}
             ' <<< "$sample")
-            if [[ -n $hottest ]]; then printf '[버닝] CPU 온도 · %s\n' "$hottest" >&2 || :; fi
+            if [[ -n $hottest && ${burn_quiet:-0} != 1 ]]; then printf '[버닝] CPU 온도 · %s\n' "$hottest" >&2 || :; fi
         fi
         if [[ -f $work/temperatures.csv && ( $sensor == CPU || $sensor == GPU || $sensor == RNGD ) ]]; then
             # Serialize sensor batches while keeping complete samples readable during a burn.
@@ -83,7 +83,7 @@ thermal_watch() {
             "$(timestamp)" "$sensor" "$name" "$value" "$limit"
         printf '%s\n' "$message" > "$work/thermal-stop.log" || :
         kill -TERM "$@" 2>/dev/null || :
-        printf '%s\n' "$message" >&2 || :
+        if [[ ${burn_quiet:-0} != 1 ]]; then printf '%s\n' "$message" >&2 || :; fi
         return
     done
 }

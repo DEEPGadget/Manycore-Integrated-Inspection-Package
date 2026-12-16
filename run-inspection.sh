@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn burn-dashboard stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"

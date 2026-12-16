@@ -221,7 +221,7 @@ wait_for_burn_process() {
 
 run_burnin() {
     local nvidia=$1 work="$run_dir/burnin" burn_pid= cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
-    local burn_output_fd burn_output_pid
+    local burn_output_fd burn_output_pid dash=0 dash_pid=
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
     local profile='CPU + RAM' disk_result='생략' mem_result='생략' ram_plan memory_status gpu_target='생략' accelerator=
     local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads=() thermal_watchers=() burn_args=(--skip-version-check)
@@ -291,13 +291,17 @@ run_burnin() {
     fi
 
     timestamp > "$work/load-started-at.txt"
+    if burn_dashboard_wanted; then dash=1; fi
     printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
     if (( nvidia )); then
         # Keep timeout as the tracked workload PID and drain the log before reading it.
         exec {burn_output_fd}> >(
             trap '' INT
-            tee --output-error=warn -- "$work/burn.terminal.log" >(cat >&2) |
-                format_report_log > "$work/burn.log"
+            if (( dash )); then
+                tee --output-error=warn -- "$work/burn.terminal.log"
+            else
+                tee --output-error=warn -- "$work/burn.terminal.log" >(cat >&2)
+            fi | format_report_log > "$work/burn.log"
         )
         burn_output_pid=$!
         LC_ALL=C NO_COLOR=1 timeout -k 5 "$((burn_seconds+180))" \
@@ -331,14 +335,21 @@ run_burnin() {
         active+=("$disk_pid")
         workloads+=("$disk_pid")
     fi
+    burn_quiet=$dash
     start_thermal_guard "$work" "$accelerator" "${workloads[@]}"
+    burn_dashboard_loop "$work" "$nvidia" "$burn_pid" "$cpu_pid" "$mem_pid" "$disk_pid" &
+    dash_pid=$!
     delay=$((burn_seconds / 3))
     (( delay < 1 )) && delay=1
     (( delay > 20 )) && delay=20
     if (( ! burn_cancelled )); then sleep "$delay" || :; fi
     if [[ -n $burn_pid ]]; then
         if (( ! burn_cancelled )) && kill -0 "$burn_pid" 2>/dev/null; then
-            pcie 'Burn-In 실행 중' || (( burn_cancelled ))
+            if (( dash )); then
+                pcie 'Burn-In 실행 중' 2>> "$work/pcie-during-burn.log" || (( burn_cancelled ))
+            else
+                pcie 'Burn-In 실행 중' || (( burn_cancelled ))
+            fi
         fi
         wait_for_burn_process "$burn_pid" || burn_rc=$?
         if ! wait "$burn_output_pid"; then
@@ -350,6 +361,9 @@ run_burnin() {
     if [[ -n $mem_pid ]]; then wait_for_burn_process "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
     if [[ -n $disk_pid ]]; then wait_for_burn_process "$disk_pid" || disk_rc=$?; fi
     finished=$(timestamp)
+    wait "$dash_pid" 2>/dev/null || :
+    burn_quiet=0
+    if (( dash )) && [[ -s $work/thermal-stop.log ]]; then head -n 1 -- "$work/thermal-stop.log" >&2 || :; fi
     if finish_thermal_guard "$work" "$finished"; then
         thermal_abort=1
         status=error
