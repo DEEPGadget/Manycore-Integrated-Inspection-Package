@@ -158,7 +158,41 @@ initial_driver_ready() {
     esac
 }
 
-# 드라이버가 없는 가속기만 setup/의 설치 스크립트로 설치한다. 버닝을 하면 버닝에 필요한 도구도 같이 준비한다.
+# 버닝 도구가 없으면 빌드한다. NVIDIA gadget-burn은 버닝 준비 단계에서 매번 다시 빌드하므로 여기서는 제외.
+ensure_initial_burn_tools() {
+    local package rc=0
+    local -a missing=() build_as=()
+    if has_accelerator furiosa-rngd && ! rngd_cached_build >/dev/null; then
+        printf '\n[RNGD 버닝 도구 빌드] rngd-burn이 없어 빌드합니다. 수십 분 걸릴 수 있습니다.\n' >&2
+        for package in build-essential libclang-dev gcc-aarch64-linux-gnu git curl; do
+            if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || :) != 'install ok installed' ]]; then missing+=("$package"); fi
+        done
+        if (( ${#missing[@]} )) && ! { apt-get update </dev/null &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}" </dev/null; }; then
+            printf 'RNGD 빌드 패키지 설치 실패 · %s\n' "${missing[*]}" >&2
+            rc=2
+        else
+            # install-furiosa.sh와 같이 sudo를 실행한 계정으로 빌드해 공용 캐시 소유자를 맞춘다.
+            if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
+                build_as=(sudo -H -u "$SUDO_USER" -- env "MANYCORE_STORAGE_ROOT=$manycore_storage_root")
+            fi
+            if ! "${build_as[@]}" bash "$script_dir/setup/build-rngd-burn.sh" </dev/null || ! rngd_cached_build >/dev/null; then
+                printf 'RNGD 버닝 도구 빌드 실패 · 위 로그를 확인하세요.\n' >&2
+                rc=2
+            fi
+        fi
+    fi
+    if has_accelerator tenstorrent && ! tt_burnin_executable >/dev/null; then
+        printf '\n[TT-Burnin 설치] TT-Burnin이 없어 설치합니다.\n' >&2
+        if ! bash "$script_dir/setup/install-tt-burnin.sh" </dev/null || ! tt_burnin_executable >/dev/null; then
+            printf 'TT-Burnin 설치 실패 · 위 로그를 확인하세요.\n' >&2
+            rc=2
+        fi
+    fi
+    return "$rc"
+}
+
+# 드라이버가 없는 가속기만 setup/의 설치 스크립트로 설치한다.
 ensure_initial_drivers() {
     local profile=$1 vendor rc=0
     local -a missing=() installer=() not_loaded=()
@@ -175,8 +209,7 @@ ensure_initial_drivers() {
                 installer=(bash "$script_dir/setup/install-nvidia.sh" --non-interactive --no-nccl)
                 if [[ $profile == off ]]; then installer=(bash "$script_dir/setup/install-nvidia.sh" --non-interactive --no-cuda); fi ;;
             furiosa-rngd)
-                installer=(bash "$script_dir/setup/install-furiosa.sh" --non-interactive rngd)
-                if [[ $profile == off ]]; then installer=(bash "$script_dir/setup/install-furiosa.sh" --non-interactive --driver-only rngd); fi ;;
+                installer=(bash "$script_dir/setup/install-furiosa.sh" --non-interactive --driver-only rngd) ;;
             tenstorrent)
                 installer=(bash "$script_dir/setup/install-tenstorrent.sh" --non-interactive) ;;
         esac
@@ -187,10 +220,6 @@ ensure_initial_drivers() {
             continue
         fi
         if [[ $vendor == nvidia ]] && ! initial_driver_ready nvidia; then modprobe nvidia >/dev/null 2>&1 || :; fi
-        if [[ $vendor == tenstorrent && $profile != off ]] && ! tt_burnin_executable >/dev/null; then
-            printf '\n[TT-Burnin 설치]\n' >&2
-            bash "$script_dir/setup/install-tt-burnin.sh" </dev/null || printf 'TT-Burnin 설치 실패 · 버닝 단계에서 다시 확인합니다.\n' >&2
-        fi
         initial_driver_ready "$vendor" || not_loaded+=("$vendor")
     done
     (( ! rc )) || return "$rc"
@@ -217,9 +246,9 @@ initial_inspection_usage() {
 
   NVIDIA GPU, Furiosa RNGD, Tenstorrent를 PCI에서 자동 감지합니다.
   RNGD와 Tenstorrent는 전체 칩을 시험합니다.
-  드라이버가 없으면 자동 설치합니다. 버닝 시 NVIDIA는 CUDA, RNGD는 rngd-burn,
-  Tenstorrent는 TT-Burnin까지 준비합니다. 설치 후 장치가 잡히지 않으면 재부팅을 안내하고
-  종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
+  드라이버가 없으면 자동 설치합니다 (NVIDIA는 버닝 시 CUDA 포함). 설치 후 장치가 잡히지 않으면
+  재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
+  버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
   가속기가 70°C에 도달하면 버닝을 중단합니다.
   결과   result/initial/YYYY-MM-DD/HHMMSS_나노초/
   진단   serial.txt, dmesg.log, 장치별 정보 로그, NVIDIA 장착 시 버그 리포트
@@ -267,6 +296,7 @@ run_initial_inspection() {
     if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" initial "${args[@]}"; fi
     accelerators=$(detect_accelerators) || return
     if (( install_drivers )); then ensure_initial_drivers "$profile" || return; fi
+    if [[ $profile != off ]]; then ensure_initial_burn_tools || return; fi
     if has_accelerator nvidia; then
         nvidia=1
         nvidia_serials=$(initial_nvidia_serials "$selected_gpus") || return

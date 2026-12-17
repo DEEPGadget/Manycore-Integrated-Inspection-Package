@@ -163,7 +163,7 @@ For a new server on the `full` profile, the root NVMe is tested with a temporary
 
 The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent, defaults to one hour of accelerator load with a 70°C cutoff, and collects idle temperatures for 60 seconds afterward.
 
-If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script. With a burn-in it also prepares the burn-in tools: CUDA for NVIDIA (no NCCL), `rngd-burn` for RNGD, and TT-Burnin for Tenstorrent. With `--no-burn` it installs only the driver. If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting. Use `--no-driver-install` to turn this off.
+If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script (for NVIDIA with a burn-in, CUDA without NCCL). Before a burn-in it also builds `rngd-burn` for RNGD and installs TT-Burnin for Tenstorrent when they are missing, even if the driver was already installed. `--no-burn` skips the burn-in tools. If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting. Use `--no-driver-install` to turn this off.
 
 ```bash
 bash run-inspection.sh initial --burn-seconds 30
