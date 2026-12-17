@@ -110,6 +110,19 @@ bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 
 The status viewer exits at a stopping point such as a reboot request, a completed stage, or results ready for review. While burn-in is active, the main terminal shows the hottest CPU sensor reading about every five seconds when readings are available.
 
+### Watch the hardware live
+
+The burn-in screen and the standalone monitor share one hardware panel: accelerators and their PCIe link, CPU utilization, temperature and package power, RAM and swap, BMC DIMM temperatures, each disk's temperature, device thresholds (WCTEMP/CCTEMP) and read/write MB/s, IOPS and busy %, NVMe thermal-throttle counters, and BMC voltages, temperatures and fans.
+
+To watch the same panel without any load, run:
+
+```bash
+sudo bash run-inspection.sh monitor -n 5    # redraw every 5 seconds, Ctrl+C to quit
+bash run-inspection.sh monitor --once       # print one snapshot without colors
+```
+
+Run it as root to include BMC sensors (`ipmitool`), CPU package power (RAPL) and NVMe throttle counters (`nvme smart-log`). Throttle counters show the increase since the monitor started, such as `TMT1 5(+2)`.
+
 Press **Ctrl+C during burn-in** to stop the active load. The tool keeps the samples collected so far and proceeds to idle temperatures, any applicable NVIDIA GPU communication tests, and final logs. The run records the cancellation in `manifest.json` under `.items["25_burnin"].cancelled`.
 
 ## Run one stage at a time
