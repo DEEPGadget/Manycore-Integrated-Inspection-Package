@@ -76,17 +76,8 @@ memory_test_command() {
     (( memory_worker_mib >= 1 )) || memory_worker_mib=1
     if have stress-ng; then
         memory_tool=stress-ng
-        # 최근 stress-ng(0.17 등)는 --vm-bytes를 워커 수로 다시 나눠서, --vm N으로 주면 할당량이 1/N로 줄어든다.
-        # 버전과 상관없이 워커마다 정확히 memory_worker_mib씩 잡도록 --vm 1 프로세스를 워커 수만큼 띄운다.
-        # 뒤에 붙는 --timeout 인자는 각 stress-ng로 그대로 넘어간다.
-        mem=(bash -c '
-            n=$1; shift; pids=()
-            trap '"'"'kill -TERM "${pids[@]}" 2>/dev/null'"'"' TERM INT
-            for ((i = 0; i < n; i++)); do "$@" & pids+=("$!"); done
-            rc=0
-            for pid in "${pids[@]}"; do wait "$pid" || rc=$?; done
-            exit "$rc"' bash "$memory_workers"
-            stress-ng --vm 1 --vm-bytes "${memory_worker_mib}M" --vm-keep --vm-method all --verify --metrics-brief)
+        # stress-ng(0.11~0.17 확인)는 --vm-bytes를 전체 크기로 보고 --vm 워커 수로 나눈다. 그래서 총량을 넘긴다.
+        mem=(stress-ng --vm "$memory_workers" --vm-bytes "$((memory_worker_mib * memory_workers))M" --vm-keep --vm-method all --verify --metrics-brief)
     else
         memory_tool=stress
         mem=(stress --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep)
@@ -101,7 +92,7 @@ memory_test_view() {
         if [[ -r $log ]]; then
             # stress-ng: 검증 오류는 'fail:' 등급 줄로, 끝에 'failed: N'(실패한 워커 수)으로 남는다
             errors=$(grep -Ec '^stress-ng: fail:' "$log") || errors=0
-            # 워커마다 stress-ng 프로세스가 따로라 'failed: N'을 모두 더한다
+            # CPU와 한 프로세스로 돌면 cpu 줄도 'failed:'를 남기므로 모두 더한다
             failed=$(sed -nE 's/.*\] failed: ([0-9]+).*/\1/p' "$log" | awk '{n+=$1; c++} END {if (c) print n}')
         fi
         printf '검증: 쓰기 후 다시 읽어 비교 (--verify) · 오류 %s건 · 실패한 워커 %s개\n' "$errors" "${failed:--}"
@@ -374,13 +365,22 @@ run_burnin() {
     fi
     if (( burn_cpu )) && { (( ! nvidia )) || [[ -z $burnin ]]; }; then
         cpu_test_command
-        LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${cpu_load[@]}" \
-            </dev/null > "$work/cpu.log" 2>&1 &
-        cpu_pid=$!
+        if [[ $cpu_tool == stress-ng && ${memory_tool:-} == stress-ng ]]; then
+            # CPU 행렬곱 + RAM 검증을 stress-ng 프로세스 하나로 돌린다 (로그는 memory.log 하나)
+            LC_ALL=C timeout -k 5 "$((burn_seconds+60))" \
+                stress-ng --cpu "$cpu_workers" --cpu-method matrixprod "${mem[@]:1}" --timeout "${burn_seconds}s" \
+                </dev/null > "$work/memory.log" 2>&1 &
+            cpu_pid=$!
+            mem_pid=$cpu_pid
+        else
+            LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${cpu_load[@]}" \
+                </dev/null > "$work/cpu.log" 2>&1 &
+            cpu_pid=$!
+        fi
         active+=("$cpu_pid")
         workloads+=("$cpu_pid")
     fi
-    if (( burn_cpu )); then
+    if (( burn_cpu )) && [[ -z $mem_pid ]]; then
         LC_ALL=C timeout -k 5 "$((burn_seconds+60))" "${mem[@]}" --timeout "${burn_seconds}s" \
             </dev/null > "$work/memory.log" 2>&1 &
         mem_pid=$!
@@ -418,7 +418,11 @@ run_burnin() {
         fi
     fi
     if [[ -n $cpu_pid ]]; then wait_for_burn_process "$cpu_pid" || cpu_rc=$?; fi
-    if [[ -n $mem_pid ]]; then wait_for_burn_process "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
+    if [[ -n $mem_pid && $mem_pid == "$cpu_pid" ]]; then
+        mem_rc=$cpu_rc; mem_result=$mem_rc
+    elif [[ -n $mem_pid ]]; then
+        wait_for_burn_process "$mem_pid" || mem_rc=$?; mem_result=$mem_rc
+    fi
     if [[ -n $disk_pid ]]; then wait_for_burn_process "$disk_pid" || disk_rc=$?; fi
     finished=$(timestamp)
     wait "$dash_pid" 2>/dev/null || :
