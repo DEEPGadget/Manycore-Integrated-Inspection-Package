@@ -35,8 +35,8 @@ select_nvme_burn_mounts() {
         | .mountpoints[]? | select(type=="string" and .!="/" and startswith("/"))
         | [$disk.path, ($disk.serial | if .==null or .=="" then "-" else . end), $device.path, .] | @tsv' <<< "$inventory") || return 1
     nvme_mounts=()
-    if (( ${fio_readonly:-0} )); then
-        # 읽기 전용: 마운트·루트 여부와 상관없이 NVMe 원시 장치를 컨트롤러마다 하나씩 읽기만 한다 (쓰기·임시 파일 없음)
+    if fio_profile_read_only; then
+        # 읽기 전용 프로필: 마운트·루트 여부와 상관없이 NVMe 원시 장치를 컨트롤러마다 하나씩 읽기만 한다 (쓰기·임시 파일 없음)
         candidates=$(jq -r '
             .blockdevices[] | select(.type=="disk" and (.path|test("^/dev/nvme[0-9]+n[0-9]+$")))
             | [.path, (.serial | if .==null or .=="" then "-" else . end)] | @tsv' <<< "$inventory") || return 1
@@ -107,6 +107,15 @@ fio_profile_file() {
     else
         printf '%s/fio-profiles/%s.fio\n' "$script_dir" "$profile"
     fi
+}
+
+# 프로필에 쓰기 작업(rw=write·randwrite·rw·randrw·trim…)이 하나도 없으면 읽기 전용 프로필 (예: readonly)
+fio_profile_read_only() {
+    local profile
+    profile=$(fio_profile_file) || return 1
+    [[ -r $profile ]] || return 1
+    grep -Eq '^(rw|readwrite)=' "$profile" || return 1
+    ! grep -Eq '^(rw|readwrite)=(write|randwrite|rw|readwrite|randrw|trim|randtrim|trimwrite)[[:space:]]*$' "$profile"
 }
 
 # 이 fio가 지원하는 비동기 엔진 중 가장 빠른 것

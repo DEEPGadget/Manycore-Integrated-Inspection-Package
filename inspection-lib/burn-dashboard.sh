@@ -183,7 +183,7 @@ burn_dashboard_loop() {
             hwp_mem_note="${c_d}부하 생략${c0}"
         fi
         if [[ -n $disk_pid ]]; then
-            if dash_alive "$disk_pid"; then hwp_disk_note="NVMe 부하: fio ${fio_profile:-heat} · ${#nvme_mounts[@]}개"; if (( ${fio_readonly:-0} )); then hwp_disk_note+=" · 읽기 전용"; fi; else hwp_disk_note="${c_d}fio 끝${c0}"; fi
+            if dash_alive "$disk_pid"; then hwp_disk_note="NVMe 부하: fio ${fio_profile:-heat} · ${#nvme_mounts[@]}개"; if fio_profile_read_only; then hwp_disk_note+=" · 읽기 전용"; fi; else hwp_disk_note="${c_d}fio 끝${c0}"; fi
         elif (( ! ${burn_phase_only:-0} )); then
             hwp_disk_note="${c_d}NVMe 부하 없음${c0}"
         fi

@@ -65,8 +65,8 @@ usage() {
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
   --fio FILE              NVMe 부하에 쓸 fio 실행 파일 지정 (기본 PATH의 fio)
   --fio-profile NAME|FILE NVMe 부하 fio 프로필: heat(기본, 발열 최대화) | mixed(순차·랜덤 5단계) | light(예전 가벼운 부하)
+                          | readonly(쓰기 없이 루트 포함 모든 NVMe 원시 장치 읽기)
                           또는 프로필 파일 경로 (fio-profiles/ 참고)
-  --fio-readonly          NVMe 부하를 읽기 전용으로 실행. 루트 포함 모든 NVMe 원시 장치를 읽기만 하고 쓰기·임시 파일 없음
 
   소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
@@ -89,7 +89,7 @@ if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 install_docker=0 setup_needs_reboot=1
-install_cuda=1 install_nccl=1 gpu_burn_skip_reason= fio_readonly=0
+install_cuda=1 install_nccl=1 gpu_burn_skip_reason=
 burning= inspection_type=software inspection_type_explicit=0 release_type=new
 step_name=
 
@@ -137,7 +137,6 @@ parse_options() {
                 install_docker=1; shift; continue ;;
             --no-cuda) install_cuda=0; install_nccl=0; shift; continue ;;
             --no-nccl) install_nccl=0; shift; continue ;;
-            --fio-readonly) fio_readonly=1; shift; continue ;;
             --skip-install)
                 [[ $mode == start ]] || die '--skip-install은 본 검수(start)에서 사용할 수 있습니다.'
                 skip_install=1; shift; continue ;;
@@ -303,7 +302,7 @@ apply_resume_test_options() {
             --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
             --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
                 overrides+=("$1" "$2") ;;
-            --no-cuda|--no-nccl|--fio-readonly) overrides+=("$1"); shift; continue ;;
+            --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
             --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
         esac
         shift 2

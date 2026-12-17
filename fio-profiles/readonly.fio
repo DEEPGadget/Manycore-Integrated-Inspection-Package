@@ -1,0 +1,22 @@
+; 읽기 전용 (쓰기 없음)
+; - 쓰기 작업이 하나도 없는 프로필이면 루트·마운트 여부와 상관없이 NVMe 원시 장치를 컨트롤러마다 하나씩 읽는다
+;   임시 파일을 만들지 않으므로 여유 공간·rw 마운트 조건도 보지 않는다
+; - 순차 1M 읽기 + 랜덤 128k 읽기를 동시에, 각각 QD32 x 4 작업. 형식은 heat.fio 머리말 참고
+[global]
+ioengine={IOENGINE}
+direct=1
+time_based=1
+runtime={RUNTIME}
+iodepth=32
+numjobs=4
+norandommap=1
+randrepeat=0
+sqthread_poll=1
+
+[@seqread]
+rw=read
+bs=1M
+
+[+randread]
+rw=randread
+bs=128k

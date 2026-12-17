@@ -397,7 +397,7 @@ run_burnin() {
         workloads+=("$mem_pid")
     fi
     if (( ${nvme_burn:-0} )); then
-        profile+=" + NVMe ${#nvme_mounts[@]}개"; if (( ${fio_readonly:-0} )); then profile+=" (읽기 전용)"; fi
+        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fi
         LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
