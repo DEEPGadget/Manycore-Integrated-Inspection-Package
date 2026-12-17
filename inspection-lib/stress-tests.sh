@@ -76,8 +76,17 @@ memory_test_command() {
     (( memory_worker_mib >= 1 )) || memory_worker_mib=1
     if have stress-ng; then
         memory_tool=stress-ng
-        mem=(stress-ng --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep
-            --vm-method all --verify --metrics-brief)
+        # 최근 stress-ng(0.17 등)는 --vm-bytes를 워커 수로 다시 나눠서, --vm N으로 주면 할당량이 1/N로 줄어든다.
+        # 버전과 상관없이 워커마다 정확히 memory_worker_mib씩 잡도록 --vm 1 프로세스를 워커 수만큼 띄운다.
+        # 뒤에 붙는 --timeout 인자는 각 stress-ng로 그대로 넘어간다.
+        mem=(bash -c '
+            n=$1; shift; pids=()
+            trap '"'"'kill -TERM "${pids[@]}" 2>/dev/null'"'"' TERM INT
+            for ((i = 0; i < n; i++)); do "$@" & pids+=("$!"); done
+            rc=0
+            for pid in "${pids[@]}"; do wait "$pid" || rc=$?; done
+            exit "$rc"' bash "$memory_workers"
+            stress-ng --vm 1 --vm-bytes "${memory_worker_mib}M" --vm-keep --vm-method all --verify --metrics-brief)
     else
         memory_tool=stress
         mem=(stress --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep)
@@ -92,7 +101,8 @@ memory_test_view() {
         if [[ -r $log ]]; then
             # stress-ng: 검증 오류는 'fail:' 등급 줄로, 끝에 'failed: N'(실패한 워커 수)으로 남는다
             errors=$(grep -Ec '^stress-ng: fail:' "$log") || errors=0
-            failed=$(sed -nE 's/.*\] failed: ([0-9]+).*/\1/p' "$log" | tail -n 1)
+            # 워커마다 stress-ng 프로세스가 따로라 'failed: N'을 모두 더한다
+            failed=$(sed -nE 's/.*\] failed: ([0-9]+).*/\1/p' "$log" | awk '{n+=$1; c++} END {if (c) print n}')
         fi
         printf '검증: 쓰기 후 다시 읽어 비교 (--verify) · 오류 %s건 · 실패한 워커 %s개\n' "$errors" "${failed:--}"
     else
