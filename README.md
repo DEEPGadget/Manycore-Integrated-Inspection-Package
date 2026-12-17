@@ -165,6 +165,7 @@ Add `--burning PROFILE` to select a profile explicitly.
 | `--gpu-temp-limit N` | NVIDIA burn-in temperature limit in °C. The default is 75 and the allowed range is 1 to 75. |
 | `--memory-mib N` | Amount of memory to allocate to the RAM test, in MiB. The default is automatic and adjusts to available memory. |
 | `--fio-profile NAME` | NVMe load profile from `fio-profiles/`: `heat` (default, maximum NVMe heat: sequential 1M writes plus 70% write random 128k, QD32 x 4 jobs each), `mixed` (sequential and random read/write phases in turn), or `light` (the previous 1 GiB QD1 load). A path to your own `.fio` file also works. |
+| `--fio-readonly` | Run the NVMe load read-only. Every NVMe namespace, including the root disk and mounted disks, is read as a raw device; nothing is written and no scratch files are created. |
 | `--fio FILE` | fio binary to use. The default is `fio` on `PATH`. |
 | `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. The NCCL test is then skipped. |
 

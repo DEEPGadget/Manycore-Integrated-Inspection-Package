@@ -35,6 +35,22 @@ select_nvme_burn_mounts() {
         | .mountpoints[]? | select(type=="string" and .!="/" and startswith("/"))
         | [$disk.path, ($disk.serial | if .==null or .=="" then "-" else . end), $device.path, .] | @tsv' <<< "$inventory") || return 1
     nvme_mounts=()
+    if (( ${fio_readonly:-0} )); then
+        # 읽기 전용: 마운트·루트 여부와 상관없이 NVMe 원시 장치를 컨트롤러마다 하나씩 읽기만 한다 (쓰기·임시 파일 없음)
+        candidates=$(jq -r '
+            .blockdevices[] | select(.type=="disk" and (.path|test("^/dev/nvme[0-9]+n[0-9]+$")))
+            | [.path, (.serial | if .==null or .=="" then "-" else . end)] | @tsv' <<< "$inventory") || return 1
+        while IFS=$'\t' read -r disk serial; do
+            [[ -n $disk ]] || continue
+            controller=${disk%n*}
+            if [[ ${controllers[$controller]:-} || ( $serial != - && ${serials[$serial]:-} ) ]]; then continue; fi
+            controllers[$controller]=1
+            if [[ $serial != - ]]; then serials[$serial]=1; fi
+            nvme_mounts+=("$disk"$'\t-\t-')
+        done <<< "$candidates"
+        (( ${#nvme_mounts[@]} > 0 ))
+        return
+    fi
     if [[ $release_type == new ]]; then
         while IFS= read -r disk; do
             [[ $disk =~ ^/dev/nvme[0-9]+n[0-9]+$ ]] || continue

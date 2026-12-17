@@ -12,6 +12,7 @@ save_options() {
     if (( installed )); then flags+=(--installed); fi
     if (( install_docker )); then flags+=(--install-docker); fi
     if (( ! install_cuda )); then flags+=(--no-cuda); elif (( ! install_nccl )); then flags+=(--no-nccl); fi
+    if (( ${fio_readonly:-0} )); then flags+=(--fio-readonly); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" --rngd-tool-dir "$rngd_tool_dir" \
