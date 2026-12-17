@@ -158,26 +158,22 @@ collect_log_bundle() {
         status=error
         summary+=$'\nIPMI SEL 원본 수집 오류 · 원본 확인'
     fi
-    if has_accelerator nvidia; then
-        if ! collect_inspection_diagnostics "$work" 1 0 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
+    if [[ -n $(accel_present) ]]; then
+        if ! collect_inspection_diagnostics "$work" "$(accel_present)" 0 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
             status=error
-            summary+=$'\nNVIDIA 진단 수집 오류 · 원본 확인'
+            summary+=$'\n가속기 진단 수집 오류 · 원본 확인'
         fi
     fi
-    if [[ -f $work/nvidia-bug-report.log ]] &&
-        ! gzip -f -- "$work/nvidia-bug-report.log" 2>> "$run_dir/$raw"; then
-        status=error
-        summary+=$'\nNVIDIA 버그 리포트 압축 오류 · 원본 확인'
-    fi
-    for name in nvidia-bug-report.log.gz nvidia-bug-report.log; do
-        [[ -f $work/$name ]] || continue
+    while IFS= read -r name; do
+        [[ -n $name && -f $work/$name ]] || continue
         if mv -fT -- "$work/$name" "$run_dir/attachments/$name" 2>> "$run_dir/$raw"; then
             files+=("attachments/$name")
         else
             status=error
             summary+=$'\n'"첨부 저장 실패: $name"
         fi
-    done
+    done < <(cat -- "$work/.diagnostic-files" 2>/dev/null)
+    rm -f -- "$work/.diagnostic-files"
 
     files+=(attachments/burnin-temperatures.csv attachments/burnin-dimm-temperatures.tsv
         attachments/burnin-rngd-temperatures.csv attachments/burnin-tt-temperatures.tsv)

@@ -110,6 +110,19 @@ bash run-inspection.sh status --sn SN001 --inspection-type software --follow
 
 The status viewer exits at a stopping point such as a reboot request, a completed stage, or results ready for review. While burn-in is active, the main terminal shows the hottest CPU sensor reading about every five seconds when readings are available.
 
+### Watch the hardware live
+
+The burn-in screen and the standalone monitor share one hardware panel: accelerators and their PCIe link, CPU utilization, temperature and package power, RAM and swap, BMC DIMM temperatures, each disk's temperature, device thresholds (WCTEMP/CCTEMP) and read/write MB/s, IOPS and busy %, NVMe thermal-throttle counters, and BMC voltages, temperatures and fans.
+
+To watch the same panel without any load, run:
+
+```bash
+sudo bash run-inspection.sh monitor -n 5    # redraw every 5 seconds, Ctrl+C to quit
+bash run-inspection.sh monitor --once       # print one snapshot without colors
+```
+
+Run it as root to include BMC sensors (`ipmitool`), CPU package power (RAPL) and NVMe throttle counters (`nvme smart-log`). Throttle counters show the increase since the monitor started, such as `TMT1 5(+2)`.
+
 Press **Ctrl+C during burn-in** to stop the active load. The tool keeps the samples collected so far and proceeds to idle temperatures, any applicable NVIDIA GPU communication tests, and final logs. The run records the cancellation in `manifest.json` under `.items["25_burnin"].cancelled`.
 
 ## Run one stage at a time
@@ -163,7 +176,9 @@ For a new server on the `full` profile, the root NVMe is tested with a temporary
 
 The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent, defaults to one hour of accelerator load with a 70°C cutoff, and collects idle temperatures for 60 seconds afterward.
 
-If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script (for NVIDIA with a burn-in, CUDA without NCCL). Before a burn-in it also builds `rngd-burn` for RNGD and installs TT-Burnin for Tenstorrent when they are missing, even if the driver was already installed. `--no-burn` skips the burn-in tools. If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting. Use `--no-driver-install` to turn this off.
+If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script (for NVIDIA with a burn-in, CUDA without NCCL). Before a burn-in it also prepares missing burn-in tools (`rngd-burn` for RNGD, TT-Burnin for Tenstorrent, CUDA for NVIDIA), even if the driver was already installed. `--no-burn` skips the burn-in tools.
+
+All detected accelerators run their load at the same time on one in-place dashboard. While the load runs, the PCIe link of each accelerator is measured; the generation and width are printed at the end and saved as `pcie-link.txt` (`확인 필요` when below the device maximum). If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting. Use `--no-driver-install` to turn this off.
 
 ```bash
 bash run-inspection.sh initial --burn-seconds 30
@@ -241,6 +256,7 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 
 - To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
+- Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
 - Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
 
 ## Mock tests

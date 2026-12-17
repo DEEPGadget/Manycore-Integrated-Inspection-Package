@@ -1,14 +1,16 @@
+source "$(dirname -- "${BASH_SOURCE[0]}")/accel/common.sh"
+
 # Match numeric PCI IDs, independently of the local pci.ids version.
+# 어댑터가 있는 벤더는 각 어댑터의 pci_match로, 설치만 지원하는 Warboy와 미지원 장치는 여기서 감지한다.
 detect_accelerators() {
-    local pci
+    local pci id program=
     pci=$(LC_ALL=C lspci -Dn) || return
-    awk '
-        $3 ~ /^10de:/ && $2 ~ /^(0300|0302|0380|1200):$/ {print "nvidia"; next}
-        $3 ~ /^1e52:(401e|b140)$/ {print "tenstorrent"; next}
-        $3 == "1ed2:0000" {print "furiosa-warboy"; next}
-        $3 == "1ed2:0001" {print "furiosa-rngd"; next}
-        $3 ~ /^(1e52|1ed2):/ {print "unsupported:" $3}
-    ' <<< "$pci" | sort -u
+    for id in "${accel_registered[@]}"; do
+        program+="$(accel_call "$id" pci_match) {print \"$id\"; next}"$'\n'
+    done
+    program+='$3 == "1ed2:0000" {print "furiosa-warboy"; next}'$'\n'
+    program+='$3 ~ /^(1e52|1ed2):/ {print "unsupported:" $3}'
+    awk "$program" <<< "$pci" | sort -u
 }
 
 has_accelerator() {
@@ -77,11 +79,9 @@ show_accelerators() {
     for vendor in "$@"; do
         if (( $# > 1 )) || [[ $vendor != nvidia ]]; then printf '\n[%s]\n' "$vendor"; fi
         case "$vendor" in
-            nvidia) show_nvidia_with_serials || rc=1 ;;
-            tenstorrent) tenstorrent_inventory || rc=1 ;;
-            furiosa-rngd) furiosa-smi info --format full || rc=1 ;;
             furiosa-warboy) furiosactl info || rc=1 ;;
             unsupported:*) printf 'Unsupported PCI ID: %s\n' "${vendor#*:}"; rc=1 ;;
+            *) accel_call "$vendor" info || rc=1 ;;
         esac
     done
     return "$rc"

@@ -84,60 +84,41 @@ rngd_temperatures() {
         }' "$idle" "$load"
 }
 
-record_rngd_burn() {
-    local append_result=${1:-0}
-    local work="$run_dir/burnin-rngd" raw=raw/25_rngd_burn.log report status=collected pid viewer
-    local tools=${rngd_tool_dir:-"$run_dir/rngd-tools"}
-    local rngd_load_pid
-    local -a thermal_watchers=()
-    mkdir -- "$work"
+# 버닝 시작: 성공하면 accel_burn_pid에 부하 PID를 둔다. 온도 감시·대시보드는 run_burnin이 모든 장치에 공통으로 붙인다.
+rngd_burn_start() {
+    local run_dir=$1 work="$1/burnin-rngd"
+    local tools rngd_load_pid cached
+    accel_burn_pid=
+    if [[ -z ${rngd_tool_dir:-} ]] && cached=$(rngd_cached_build 2>/dev/null); then rngd_tool_dir=$cached/rngd-tools; fi
+    tools=${rngd_tool_dir:-"$run_dir/rngd-tools"}
+    rm -rf -- "$work"
+    mkdir -- "$work" || return
     timestamp > "$work/idle-measured-at.txt"
+    if ! rngd_burn_ready; then
+        : > "$work/burn.log"
+        printf 'RNGD 버닝 빌드(rngd-burn)가 없어 버닝을 시작하지 않았습니다.\n' > "$work/burn.stderr"
+        return 2
+    fi
     if ! run_command 30 "$work/idle.log" "$work/idle.stderr" furiosa-smi info ||
         ! grep -iq '| rngd ' "$work/idle.log"; then
         : > "$work/burn.log"
         printf 'furiosa-smi에서 RNGD를 확인할 수 없어 버닝을 시작하지 않았습니다.\n' > "$work/burn.stderr"
-        status=error
-    else
-        start_rngd_load "$burn_seconds" "$tools/rngd-burn/burn.sh" all \
-            </dev/null > "$work/burn.log" 2> "$work/burn.stderr"
-        pid=$rngd_load_pid
-        burn_ran=1
-        active+=("$pid")
-        printf 'RNGD 버닝 시작 · %s초 · %s\n' "$burn_seconds" "$work/burn.log" >&2
-        tail -q --pid="$pid" -n +1 -f -- "$work/burn.log" "$work/burn.stderr" >&2 &
-        viewer=$!
-        printf 'measured_at,source,sensor,temperature_c\n' > "$work/temperatures.csv"
-        start_thermal_guard "$work" RNGD "$pid"
-        wait_for_burn_process "$pid" || status=error
-        wait "$viewer" || :
-        if finish_thermal_guard "$work" "$(timestamp)"; then
-            thermal_abort=1
-            status=error
-        fi
-        active=()
+        return 2
     fi
-    cat "$work/idle.log" "$work/idle.stderr" "$work/burn.log" "$work/burn.stderr" > "$run_dir/$raw"
-    report=$(printf 'Furiosa RNGD 버닝 · 전체 칩 · %s초 · 수집 상태 %s\n\n%s\n\n%s' \
-        "$burn_seconds" "$status" "$(rngd_temperatures "$work/idle.log" "$work/burn.log")" \
-        "$(awk '!/^[[:space:]]*[0-9]+s left/' "$work/burn.log" | tail -n 15)")
+    start_rngd_load "$burn_seconds" "$tools/rngd-burn/burn.sh" all </dev/null > "$work/burn.log" 2> "$work/burn.stderr"
+    accel_burn_pid=$rngd_load_pid
+}
+
+# 버닝 결과를 25_burnin에 붙인다. <run_dir> <부하 종료 코드> <25_burnin을 새로 쓸지 0/1>
+rngd_burn_finish() {
+    local run_dir=$1 rc=$2 append_result=$3 work="$1/burnin-rngd" raw=raw/25_rngd_burn.log report status=collected
+    if (( rc )) || [[ -s $work/burn.stderr && ! -s $work/burn.log ]]; then status=error; fi
+    cat "$work/idle.log" "$work/idle.stderr" "$work/burn.log" "$work/burn.stderr" > "$run_dir/$raw" 2>/dev/null || :
+    report=$(printf 'Furiosa RNGD 버닝 · 전체 칩 · %s초 · 종료 코드 %s · 수집 상태 %s\n\n%s\n\n%s' \
+        "$burn_seconds" "$rc" "$status" "$(rngd_temperatures "$work/idle.log" "$work/burn.log" 2>/dev/null)" \
+        "$(cat "$work/burn.stderr" 2>/dev/null | tail -n 5; awk '!/^[[:space:]]*[0-9]+s left/' "$work/burn.log" 2>/dev/null | tail -n 15)")
     if [[ $status == error ]]; then report+=$'\n원본: '"$raw"; fi
-    if [[ -s $work/thermal-stop.log ]]; then
-        report+=$'\n'"$(cat "$work/thermal-stop.log")"
-        cat "$work/thermal-stop.log" >> "$run_dir/$raw"
-    fi
-    if [[ -s $work/thermal-monitor.log ]]; then cat "$work/thermal-monitor.log" >> "$run_dir/$raw"; fi
-    if (( append_result )); then
-        {
-            cat "$run_dir/25_burnin.log"
-            printf '\n%s\n' "$report" | format_report_log | align_report_tables
-        } > "$run_dir/.25_burnin.tmp"
-        mv -f -- "$run_dir/.25_burnin.tmp" "$run_dir/25_burnin.log"
-        update_manifest --arg status "$status" --arg raw "$raw" '
-            .items["25_burnin"].rngd = {status:$status, raw:$raw}
-            | if $status == "error" then .items["25_burnin"].status = "error" else . end'
-    else
-        write_result 25_burnin "$status" "$report" "$raw"
-    fi
+    accel_append_burn_result rngd "$status" "$raw" "$report" "$append_result"
 }
 
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
@@ -186,6 +167,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$script_dir/results.sh"
 source "$script_dir/dimm-temperatures.sh"
 source "$script_dir/thermal-guard.sh"
+source "$script_dir/accelerators.sh"
 
 command -v furiosa-smi >/dev/null ||
     die 'furiosa-smi가 없습니다. setup/install-furiosa.sh rngd로 드라이버를 준비한 후 다시 실행하세요.'
@@ -228,7 +210,7 @@ trap 'trap "" INT TERM; kill -TERM "${active[@]}" 2>/dev/null || :; wait || :; e
 start_rngd_load "$seconds" "$run_dir/rngd-tools/rngd-burn/burn.sh" "$chips" \
     </dev/null > "$result/burn.log" 2>&1
 active+=("$rngd_load_pid")
-start_thermal_guard "$result" RNGD "$rngd_load_pid"
+start_thermal_guard "$result" furiosa-rngd "$rngd_load_pid"
 tail --pid="$rngd_load_pid" -n +1 -f -- "$result/burn.log" &
 tail_pid=$!
 active+=("$tail_pid")

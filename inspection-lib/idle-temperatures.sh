@@ -20,6 +20,7 @@ idle_linux_temperatures() {
             amdgpu|nouveau) category=GPU ;;
             tenstorrent*) category=NPU; chip=tenstorrent ;;
             drivetemp) category=Storage ;;
+            *) if declare -F accel_hwmon_vendor >/dev/null && accel_hwmon_vendor "$chip" >/dev/null; then category=NPU; fi ;;
         esac
         for pci in "${!rdma_devices[@]}"; do
             if [[ $device == "$pci" || $device == "$pci/"* ]]; then
@@ -52,20 +53,24 @@ idle_linux_temperatures() {
 idle_platform_temperatures() {
     local sys=${1:-/sys}
     idle_linux_temperatures "$sys" | awk -F '\t' 'BEGIN{OFS="\t"} {$4=sprintf("%.3f",$4/1000); print}'
-    if have nvidia-smi; then
-        LC_ALL=C timeout -k 1 4 nvidia-smi --query-gpu=index,temperature.gpu,utilization.gpu --format=csv,noheader,nounits 2>/dev/null |
-            awk -F, -v OFS='\t' '
-                NF==3 {
-                    for(i=1;i<=3;i++) gsub(/^[[:space:]]+|[[:space:]]+$/,"",$i)
-                    if ($1 !~ /^[0-9]+$/ || $2 !~ /^-?[0-9]+(\.[0-9]+)?$/) next
-                    if ($3 !~ /^[0-9]+(\.[0-9]+)?$/) $3=""
-                    print "GPU", "GPU " $1, "Core", $2, $3, "nvidia-smi"
-                }' || :
-    fi
-    if have furiosa-smi; then
-        thermal_sample RNGD /dev/null |
-            awk -F '\t' -v OFS='\t' 'NF==2 {print "NPU",$1,"Core",$2,"","furiosa-smi"}' || :
-    fi
+    idle_accelerator_temperatures
+}
+
+# 가속기 온도는 어댑터에서 읽는다. hwmon으로 이미 잡히는 장치(hwmon_name 선택 함수)는 건너뛴다.
+idle_accelerator_temperatures() {
+    local id category tool fn
+    for id in "${accel_registered[@]}"; do
+        if declare -F "$(accel_fn "$id" hwmon_name)" >/dev/null; then continue; fi
+        category=NPU
+        if [[ $(accel_call "$id" thermal_source) == GPU ]]; then category=GPU; fi
+        tool=$id
+        fn=$(accel_fn "$id" temp_tool)
+        if declare -F "$fn" >/dev/null; then tool=$("$fn"); fi
+        fn=$(accel_fn "$id" idle_fields)
+        if declare -F "$fn" >/dev/null; then "$fn"; else accel_call "$id" temps | cut -f1,2; fi 2>/dev/null |
+            awk -F '\t' -v OFS='\t' -v category="$category" -v source="$tool" '
+                $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {print category, $1, "Core", $2, $3, source}' || :
+    done
 }
 
 idle_link_temperatures() {

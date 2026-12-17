@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
-run_with_execution_log "${BASH_SOURCE[0]}" "$@"
+# monitor는 화면 전용이라 실행 로그를 남기지 않는다
+if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn burn-dashboard stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -17,6 +18,7 @@ usage() {
   bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
   bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
+  sudo bash run-inspection.sh monitor [-n 초] [--once]
   sudo bash run-inspection.sh resume /경로/manifest.json
 
 모드
@@ -25,6 +27,7 @@ usage() {
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
   status       결과 상태 조회. --follow로 상태 변경을 계속 표시
+  monitor      실시간 HW 화면 (가속기·PCIe·CPU·RAM·DIMM·디스크·BMC). 번인 화면과 같은 표, -n 갱신 간격
   resume       재부팅 대기 중인 검수를 manifest.json으로 재개
 
 장비·경로 [start / collect / step]
@@ -447,6 +450,7 @@ case "$mode" in
         exit ;;
     resume) shift; [[ $# == 1 ]] || die 'manifest.json 경로를 지정하세요.'; require_jq; resume "$@"; exit ;;
     status) shift; require_jq; inspection_status "$@"; exit ;;
+    monitor) shift; hw_monitor "$@"; exit ;;
     step)
         step_name=${2:-}
         case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac

@@ -814,7 +814,8 @@ esac
 EOF
 chmod +x "$base/bin/tt-smi"
 cp /work/setup/{setup-inspection,install-tenstorrent,install-furiosa,npu-driver-apt,tt-python,build-rngd-burn}.sh "$base/driver-setup/"
-cp /work/inspection-lib/{accelerators,execution-log,package-origins,results,rngd-burn,storage,text-log}.sh "$base/inspection-lib/"
+cp /work/inspection-lib/{accelerators,execution-log,package-origins,results,rngd-burn,tt-burnin,storage,text-log}.sh "$base/inspection-lib/"
+cp -r /work/inspection-lib/accel "$base/inspection-lib/"
 cat > "$base/driver-setup/install-projects.sh" <<'EOF'
 #!/bin/sh
 set -eu
