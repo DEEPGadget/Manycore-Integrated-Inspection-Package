@@ -51,55 +51,16 @@ resolve_initial_result_dir() {
     as_manycore_operator mkdir -- "$initial_result_dir"
 }
 
-initial_npu_inventory() {
-    local vendor=$1 destination=$2 inventory serials rc=0
-    local -a command
-    case "$vendor" in
-        furiosa-rngd) command=(furiosa-smi info --format full) ;;
-        tenstorrent) command=(bash "$script_dir/inspection-lib/accelerators.sh" tenstorrent) ;;
-    esac
-    inventory=$(LC_ALL=C timeout -k 2 30 "${command[@]}" 2>&1) || rc=$?
-    printf '%s\n' "$inventory" | as_manycore_operator tee -- "$destination/$vendor-info.log" >/dev/null || return
-    if (( rc )); then
-        printf '%s 장치 조회 실패 · %s/%s-info.log\n' "$vendor" "$destination" "$vendor" >&2
-        return 2
-    fi
-    serials=$(awk -v vendor="$vendor" '
-        function clean(value) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); return value }
-        {
-            gsub(/│/, "|")
-            gsub(/┃/, "|")
-            n=split($0, cell, "|")
-            for (i=2; i<n; i++) {
-                value=clean(cell[i])
-                if (value=="S/N" || value=="Board Number") serial_column=i
-            }
-            if (!serial_column) next
-            for (i=2; i<n; i++) {
-                device=clean(cell[i])
-                if (device !~ /^([[:xdigit:]]+:)?[[:xdigit:]][[:xdigit:]]:[[:xdigit:]][[:xdigit:]]\.[0-7]$/ || seen[device]++) continue
-                serial=clean(cell[serial_column])
-                if (serial !~ /^[[:alnum:]_-]+$/ || serial=="-" || tolower(serial)=="n/a") serial="미수집"
-                print vendor "\t" device "\t" serial
-            }
-        }' <<< "$inventory") || return
-    if [[ -z $serials ]]; then
-        printf '%s 장치 행을 확인할 수 없습니다. %s/%s-info.log\n' "$vendor" "$destination" "$vendor" >&2
-        return 2
-    fi
-    printf '%s\n' "$serials"
-}
-
 record_initial_serials() {
     local nvidia_serials=$1 vendor serials rows=$1 rc=0
     local header=$'GPU_INDEX\tSERIAL'
-    if has_accelerator furiosa-rngd || has_accelerator tenstorrent; then
+    if accel_present | grep -qvx nvidia; then
         header=$'VENDOR\tDEVICE\tSERIAL'
         rows=
         if [[ -n $nvidia_serials ]]; then rows=$(sed 's/^/nvidia\t/' <<< "$nvidia_serials"); fi
-        for vendor in furiosa-rngd tenstorrent; do
-            if ! has_accelerator "$vendor"; then continue; fi
-            if serials=$(initial_npu_inventory "$vendor" "$initial_result_dir"); then
+        for vendor in $(accel_present); do
+            if [[ $vendor == nvidia ]]; then continue; fi
+            if serials=$(accel_call "$vendor" inventory "$initial_result_dir"); then
                 rows+="${rows:+$'\n'}$serials"
             else
                 rc=2
@@ -113,10 +74,14 @@ record_initial_serials() {
     return "$rc"
 }
 
+# collect_inspection_diagnostics <결과 폴더> "<가속기 벤더 id>" [dmesg 포함 0/1]
+# 가속기별 진단(NVIDIA 버그 리포트 등)은 어댑터의 diagnostics(선택 함수)가 만든다.
+# 만든 파일 이름은 <결과 폴더>/.diagnostic-files에 한 줄씩 남긴다.
 collect_inspection_diagnostics() (
-    local destination=$1 nvidia=$2 include_dmesg=${3:-1} report= report_rc=0 status=0
+    local destination=$1 vendors=$2 include_dmesg=${3:-1} status=0 vendor fn file label
     stage=$(mktemp -d -- "$destination/.diagnostics.XXXXXXXX") || return 2
     trap 'rm -rf -- "$stage"' EXIT
+    : > "$destination/.diagnostic-files" || return 2
 
     if (( include_dmesg )); then
         printf '커널 로그 수집 · dmesg -T\n' >&2
@@ -127,100 +92,49 @@ collect_inspection_diagnostics() (
             status=2
         fi
     fi
-    if (( ! nvidia )); then
-        printf '진단 파일 경로 %s\n' "$destination" >&2
-        return "$status"
-    fi
-
-    printf 'NVIDIA 버그 리포트 수집\n' >&2
-    (cd -- "$stage" && timeout -k 10 300 nvidia-bug-report.sh) || report_rc=$?
-    if [[ -s $stage/nvidia-bug-report.log.gz ]] && gzip -t -- "$stage/nvidia-bug-report.log.gz"; then
-        report=nvidia-bug-report.log.gz
-    elif [[ -s $stage/nvidia-bug-report.log ]]; then
-        report=nvidia-bug-report.log
-    fi
-    if (( report_rc )) || [[ -z $report ]]; then
-        printf 'NVIDIA 버그 리포트 수집 실패 · 종료 코드 %s\n' "$report_rc" >&2
-        status=2
-    else
-        if ! own_manycore_artifact "$stage/$report" ||
-            ! mv -fT -- "$stage/$report" "$destination/$report"; then status=2; fi
-    fi
+    for vendor in $vendors; do
+        fn=$(accel_fn "$vendor" diagnostics)
+        declare -F "$fn" >/dev/null || continue
+        label=$(accel_call "$vendor" label)
+        mkdir -p -- "$stage/$vendor" || { status=2; continue; }
+        printf '%s 진단 수집\n' "$label" >&2
+        if ! (cd -- "$stage/$vendor" && "$fn"); then
+            printf '%s 진단 수집 실패\n' "$label" >&2
+            status=2
+        fi
+        for file in "$stage/$vendor"/*; do
+            [[ -f $file ]] || continue
+            if own_manycore_artifact "$file" && mv -fT -- "$file" "$destination/${file##*/}"; then
+                printf '%s\n' "${file##*/}" >> "$destination/.diagnostic-files"
+            else
+                status=2
+            fi
+        done
+    done
     printf '진단 파일 경로 %s\n' "$destination" >&2
     return "$status"
 )
 
-initial_driver_ready() {
-    case "$1" in
-        nvidia) timeout -k 2 15 nvidia-smi -L >/dev/null 2>&1 ;;
-        furiosa-rngd) have furiosa-smi && timeout -k 2 30 furiosa-smi info >/dev/null 2>&1 ;;
-        tenstorrent) [[ -d /sys/module/tenstorrent ]] && tt_smi_executable >/dev/null ;;
-    esac
-}
-
-# 버닝 도구가 없으면 빌드한다. NVIDIA gadget-burn은 버닝 준비 단계에서 매번 다시 빌드하므로 여기서는 제외.
-ensure_initial_burn_tools() {
-    local package rc=0
-    local -a missing=() build_as=()
-    if has_accelerator furiosa-rngd && ! rngd_cached_build >/dev/null; then
-        printf '\n[RNGD 버닝 도구 빌드] rngd-burn이 없어 빌드합니다. 수십 분 걸릴 수 있습니다.\n' >&2
-        for package in build-essential libclang-dev gcc-aarch64-linux-gnu git curl; do
-            if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || :) != 'install ok installed' ]]; then missing+=("$package"); fi
-        done
-        if (( ${#missing[@]} )) && ! { apt-get update </dev/null &&
-            DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing[@]}" </dev/null; }; then
-            printf 'RNGD 빌드 패키지 설치 실패 · %s\n' "${missing[*]}" >&2
-            rc=2
-        else
-            # install-furiosa.sh와 같이 sudo를 실행한 계정으로 빌드해 공용 캐시 소유자를 맞춘다.
-            if [[ -n ${SUDO_USER:-} && $SUDO_USER != root ]]; then
-                build_as=(sudo -H -u "$SUDO_USER" -- env "MANYCORE_STORAGE_ROOT=$manycore_storage_root")
-            fi
-            if ! "${build_as[@]}" bash "$script_dir/setup/build-rngd-burn.sh" </dev/null || ! rngd_cached_build >/dev/null; then
-                printf 'RNGD 버닝 도구 빌드 실패 · 위 로그를 확인하세요.\n' >&2
-                rc=2
-            fi
-        fi
-    fi
-    if has_accelerator tenstorrent && ! tt_burnin_executable >/dev/null; then
-        printf '\n[TT-Burnin 설치] TT-Burnin이 없어 설치합니다.\n' >&2
-        if ! bash "$script_dir/setup/install-tt-burnin.sh" </dev/null || ! tt_burnin_executable >/dev/null; then
-            printf 'TT-Burnin 설치 실패 · 위 로그를 확인하세요.\n' >&2
-            rc=2
-        fi
-    fi
-    return "$rc"
-}
-
-# 드라이버가 없는 가속기만 setup/의 설치 스크립트로 설치한다.
+# 드라이버가 동작하지 않는 가속기만 어댑터로 설치한다. 버닝 도구는 버닝 준비 단계(prepare_tests)에서 같은 어댑터로 준비한다.
 ensure_initial_drivers() {
-    local profile=$1 vendor rc=0
-    local -a missing=() installer=() not_loaded=()
-    for vendor in nvidia furiosa-rngd tenstorrent; do
-        has_accelerator "$vendor" || continue
-        initial_driver_ready "$vendor" || missing+=("$vendor")
-    done
+    local profile=$1 vendor label rc=0 mode=burn
+    local -a missing=() not_loaded=()
+    if [[ $profile == off ]]; then mode=driver; fi
+    while IFS= read -r vendor; do
+        [[ -n $vendor ]] || continue
+        accel_call "$vendor" driver_ready || missing+=("$vendor")
+    done < <(accel_present)
     (( ${#missing[@]} )) || return 0
     printf '드라이버 미설치 감지 · %s · 자동 설치를 시작합니다.\n' "${missing[*]}" >&2
     for vendor in "${missing[@]}"; do
-        case "$vendor" in
-            nvidia)
-                # GPU 버닝(gadget-burn)은 nvcc로 빌드하므로 버닝할 때는 CUDA까지 설치한다. NCCL은 초기검수에서 쓰지 않는다.
-                installer=(bash "$script_dir/setup/install-nvidia.sh" --non-interactive --no-nccl)
-                if [[ $profile == off ]]; then installer=(bash "$script_dir/setup/install-nvidia.sh" --non-interactive --no-cuda); fi ;;
-            furiosa-rngd)
-                installer=(bash "$script_dir/setup/install-furiosa.sh" --non-interactive --driver-only rngd) ;;
-            tenstorrent)
-                installer=(bash "$script_dir/setup/install-tenstorrent.sh" --non-interactive) ;;
-        esac
-        printf '\n[%s 드라이버 설치] %s\n' "$vendor" "${installer[*]}" >&2
-        if ! "${installer[@]}" </dev/null; then
-            printf '%s 드라이버 설치 실패 · 위 설치 로그를 확인하세요.\n' "$vendor" >&2
+        label=$(accel_call "$vendor" label)
+        printf '\n[%s 드라이버 설치]\n' "$label" >&2
+        if ! accel_call "$vendor" install_driver "$mode"; then
+            printf '%s 드라이버 설치 실패 · 위 설치 로그를 확인하세요.\n' "$label" >&2
             rc=2
             continue
         fi
-        if [[ $vendor == nvidia ]] && ! initial_driver_ready nvidia; then modprobe nvidia >/dev/null 2>&1 || :; fi
-        initial_driver_ready "$vendor" || not_loaded+=("$vendor")
+        accel_call "$vendor" driver_ready || not_loaded+=("$label")
     done
     (( ! rc )) || return "$rc"
     if (( ${#not_loaded[@]} )); then
@@ -229,6 +143,34 @@ ensure_initial_drivers() {
         return 3
     fi
     printf '드라이버 설치 완료 · 초기검수를 계속합니다.\n' >&2
+}
+
+# 버닝 중 측정한 12_pcie 결과에서 가속기 링크 세대·폭만 뽑아 요약한다. 최대보다 낮으면 "확인 필요".
+initial_pcie_summary() {
+    local log=$1 addresses
+    [[ -r $log ]] || return 1
+    addresses=$(accel_pci_addresses | awk -F '\t' '{a=$2; sub(/^0000:/,"",a); print a}' | sort -u)
+    [[ -n $addresses ]] || return 1
+    awk -F '|' -v wanted="$addresses" '
+        function trim(v) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); return v}
+        function gen(v) {
+            v=trim(v); sub(/[[:space:]]*GT\/s.*/, "", v)
+            if (v ~ /^[1-6]$/) return "Gen" v
+            if (v=="2.5") return "Gen1"; if (v=="5" || v=="5.0") return "Gen2"; if (v=="8" || v=="8.0") return "Gen3"
+            if (v=="16" || v=="16.0") return "Gen4"; if (v=="32" || v=="32.0") return "Gen5"; if (v=="64" || v=="64.0") return "Gen6"
+            return (v=="" ? "-" : v)
+        }
+        BEGIN {n=split(wanted, list, "\n"); for (i=1; i<=n; i++) want[list[i]]=1; print "PCI 주소 | 장치 | 현재 | 최대 | 판정"}
+        NF>=8 && trim($1) ~ /^[0-9]+$/ {
+            a=trim($2); sub(/^0000:/,"",a); if (!(a in want) || seen[a]++) next
+            cur=gen($4) " x" trim($6); max=gen($5) " x" trim($7)
+            print a " | " trim($8) " | " cur " | " max " | " (cur==max ? "정상" : "확인 필요"); next
+        }
+        NF>=7 && trim($2) ~ /^([[:xdigit:]]+:)?[[:xdigit:]]+:[[:xdigit:]]+\.[0-7]$/ {
+            a=trim($2); sub(/^0000:/,"",a); if (!(a in want) || seen[a]++) next
+            cur=gen($3) " " trim($5); max=gen($4) " " trim($6)
+            print a " | " trim($7) " | " cur " | " max " | " (cur==max ? "정상" : "확인 필요")
+        }' "$log"
 }
 
 initial_inspection_usage() {
@@ -244,14 +186,14 @@ initial_inspection_usage() {
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
   --no-driver-install  드라이버가 없어도 자동 설치하지 않음
 
-  NVIDIA GPU, Furiosa RNGD, Tenstorrent를 PCI에서 자동 감지합니다.
+  NVIDIA GPU, Furiosa RNGD, Tenstorrent (inspection-lib/accel/ 어댑터)를 PCI에서 자동 감지합니다.
   RNGD와 Tenstorrent는 전체 칩을 시험합니다.
   드라이버가 없으면 자동 설치합니다 (NVIDIA는 버닝 시 CUDA 포함). 설치 후 장치가 잡히지 않으면
   재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
   버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
   가속기가 70°C에 도달하면 버닝을 중단합니다.
   결과   result/initial/YYYY-MM-DD/HHMMSS_나노초/
-  진단   serial.txt, dmesg.log, 장치별 정보 로그, NVIDIA 장착 시 버그 리포트
+  진단   serial.txt, pcie-link.txt (버닝 중 PCIe 세대·폭), dmesg.log, 장치별 정보 로그, 어댑터별 진단(NVIDIA 버그 리포트 등)
 EOF
 }
 
@@ -296,7 +238,6 @@ run_initial_inspection() {
     if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" initial "${args[@]}"; fi
     accelerators=$(detect_accelerators) || return
     if (( install_drivers )); then ensure_initial_drivers "$profile" || return; fi
-    if [[ $profile != off ]]; then ensure_initial_burn_tools || return; fi
     if has_accelerator nvidia; then
         nvidia=1
         nvidia_serials=$(initial_nvidia_serials "$selected_gpus") || return
@@ -304,7 +245,7 @@ run_initial_inspection() {
         printf -- '--gpus 번호는 NVIDIA 장치에서만 사용할 수 있습니다.\n' >&2
         return 2
     fi
-    if (( ! nvidia )) && ! has_accelerator furiosa-rngd && ! has_accelerator tenstorrent; then
+    if ! accel_any_present; then
         printf '초기 검수를 지원하는 장치가 없습니다. 감지 결과 · %s\n' "${accelerators:-없음}" >&2
         return 2
     fi
@@ -329,8 +270,18 @@ run_initial_inspection() {
         printf '이 결과 폴더에서 검수가 이미 진행 중입니다.\n' >&2
         return 2
     fi
-    collect_inspection_diagnostics "$initial_result_dir" "$nvidia" || diagnostics_rc=$?
+    collect_inspection_diagnostics "$initial_result_dir" "$(accel_present)" || diagnostics_rc=$?
+    rm -f -- "$initial_result_dir/.diagnostic-files"
     exec {diagnostics_lock}>&-
+    local pcie_log pcie_summary
+    pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1)
+    if [[ -n $pcie_log ]] && pcie_summary=$(initial_pcie_summary "$pcie_log") && [[ $(wc -l <<< "$pcie_summary") -gt 1 ]]; then
+        printf '%s\n' "$pcie_summary" | format_report_log | align_report_tables | as_manycore_operator tee -- "$initial_result_dir/pcie-link.txt" >/dev/null || :
+        printf '\nPCIe 링크 (버닝 중 측정)\n' >&2
+        cat -- "$initial_result_dir/pcie-link.txt" >&2 || :
+    elif [[ $profile != off ]]; then
+        printf '\nPCIe 링크: 버닝 중 측정 결과 없음\n' >&2
+    fi
     printf '초기 검수 종료 · 버닝 %s · 진단 수집 %s\n' "$burn_status" "$diagnostics_rc" >&2
     if (( inventory_rc )); then return "$inventory_rc"; fi
     if (( burn_rc )); then return "$burn_rc"; fi

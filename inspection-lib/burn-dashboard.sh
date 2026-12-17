@@ -74,25 +74,39 @@ dash_alive() {
     return 1
 }
 
-# burn_dashboard_loop <work> <nvidia> <gpu_pid> <cpu_pid> <mem_pid> <disk_pid>
+# burn_dashboard_loop <work> "<부하 중인 가속기 벤더 id>" "<가속기 부하 PID>" <cpu_pid> <mem_pid> <disk_pid>
+# 가속기 행은 벤더 어댑터(accel_dash_fields)에서 받아 같은 표로 그린다.
 burn_dashboard_loop() {
-    local work=$1 nvidia=$2 gpu_pid=$3 cpu_pid=$4 mem_pid=$5 disk_pid=$6
-    local last_volts= tty=0 start=$SECONDS el rem pct rows prev=0 line hdr cpu nvme nvme_max=-1 cpu_max=-1 last_note=-30
+    local work=$1 vendors=$2 accel_pids=$3 cpu_pid=$4 mem_pid=$5 disk_pid=$6
+    local last_volts= tty=0 start=$SECONDS el rem pct prev=0 line hdr cpu nvme nvme_max=-1 cpu_max=-1 last_note=-30
+    local vendor label chip pci temp limit power util perf state col row shown_limit vendor_count=0 title host
     local -a frame=()
-    local -A gmax=() tflops=() peak=()
+    local -A amax=()
     local c_r=$'\e[31m' c_g=$'\e[32m' c_y=$'\e[33m' c_c=$'\e[36m' c_d=$'\e[2m' c_b=$'\e[1m' c0=$'\e[0m'
     local rule='────────────────────────────────────────────────────────────────────────────────'
-    local reasons=clocks_event_reasons
-    if burn_dashboard_wanted; then tty=1; fi
-    if (( nvidia )) && ! nvidia-smi --help-query-gpu 2>/dev/null | grep -q 'clocks_event_reasons'; then
-        reasons=clocks_throttle_reasons
+    local accel_limit
+    accel_limit=$(accel_temp_limit)
+    for vendor in $vendors; do vendor_count=$((vendor_count+1)); done
+    # 부하 중인 가속기의 PCIe 주소 (링크 세대·폭을 부하 중에 다시 읽는다. 유휴 때는 절전으로 낮게 보일 수 있음)
+    local -a pcie_addrs=()
+    local link_addr link_vendor
+    while IFS=$'\t' read -r link_vendor link_addr; do
+        [[ " $vendors " == *" $link_vendor "* && -n $link_addr ]] && pcie_addrs+=("$link_addr")
+    done < <(accel_pci_addresses)
+    title='SW 검수 번인'; host=$(hostname)
+    if (( ${burn_phase_only:-0} )); then
+        title='초기검수 번인'
+    elif [[ -n ${serial:-} && $serial != unknown ]]; then
+        host=$serial
     fi
+    if burn_dashboard_wanted; then tty=1; fi
     exec 3>/dev/null
     if (( tty )); then exec 3>/dev/tty; printf '\e[?25l\e[?7l' >&3; fi
     trap 'if (( tty )); then printf "\e[?25h\e[?7h" >&3; fi; exit 0' TERM INT
     while :; do
         el=$(( SECONDS - start ))
         rem=$(( burn_seconds - el ))
+        (( rem < 0 )) && rem=0
         pct=$(( el * 100 / (burn_seconds > 0 ? burn_seconds : 1) ))
         (( pct > 100 )) && pct=100
         cpu=$(dash_cpu_temp)
@@ -101,37 +115,59 @@ burn_dashboard_loop() {
         for line in ${nvme//\// }; do (( line > nvme_max )) && nvme_max=$line; done
         frame=()
         frame+=("$rule")
-        frame+=(" ${c_c}DEEPGadget SW 검수 번인${c0} · ${c_b}$( [[ -n ${serial:-} && $serial != unknown ]] && printf '%s' "$serial" || hostname)${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
+        frame+=(" ${c_c}DEEPGadget ${title}${c0} · ${c_b}${host}${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
         frame+=(" $(dash_bar "$pct" 46) ${pct}%")
         frame+=("$rule")
-        if (( nvidia )); then
-            tflops=(); peak=()
-            while read -r line hdr rows; do
-                [[ -n $line ]] || continue
-                tflops[$line]=$hdr; peak[$line]=$rows
-            done < <(dash_gadget_latest "$work/gadget-burn.csv")
-            printf -v hdr ' %3s  %-13s %5s %5s  %13s  %5s  %8s  %6s  %s' GPU 'PCI' TEMP MAX 'POWER W' UTIL TFLOPS PEAK THROTTLE
+        if [[ -n $vendors ]]; then
+            printf -v hdr ' %-14s %-13s %5s %5s %5s  %11s  %5s  %-14s %s' CHIP PCI TEMP MAX LIMIT 'POWER W' UTIL PERF STATE
             frame+=("${c_d}${hdr}${c0}")
-            local idx temp pw pl util bus sw hw brake mark col row
-            while IFS=, read -r idx temp pw pl util bus sw hw brake; do
-                idx=${idx// /}; temp=${temp// /}; pw=${pw// /}; pl=${pl// /}; util=${util// /}
-                bus=${bus// /}; bus=${bus,,}; bus=${bus: -12}
-                [[ $idx =~ ^[0-9]+$ ]] || continue
-                if [[ ${burn_gpus:-all} != all && ,$burn_gpus, != *,$idx,* ]]; then continue; fi
-                [[ $temp =~ ^[0-9]+$ ]] && (( temp > ${gmax[$idx]:--1} )) && gmax[$idx]=$temp
-                mark=-
-                [[ ${brake// /} == Active ]] && mark=PWR
-                [[ ${sw// /} == Active || ${hw// /} == Active ]] && mark=THERM
-                col=$c_g
-                [[ $temp =~ ^[0-9]+$ ]] && (( temp >= 80 )) && col=$c_y
-                [[ $temp =~ ^[0-9]+$ ]] && (( temp >= ${gpu_temp_limit:-75} - 2 )) && col=$c_r
-                printf -v row ' %3s  %-13s %s%5s%s %5s  %13s  %4s%%  %8s  %6s  %s' "$idx" "$bus" "$col" "$temp" "$c0" \
-                    "${gmax[$idx]:--}" "${pw%.*}/${pl%.*}" "$util" "${tflops[$idx]:--}" "${peak[$idx]:--}" "$mark"
-                frame+=("$row")
-            done < <(LC_ALL=C timeout -k 1 4 nvidia-smi \
-                --query-gpu=index,temperature.gpu,power.draw,enforced.power.limit,utilization.gpu,pci.bus_id,$reasons.sw_thermal_slowdown,$reasons.hw_thermal_slowdown,$reasons.hw_power_brake_slowdown \
-                --format=csv,noheader,nounits 2>/dev/null)
-            if ! dash_alive "$gpu_pid"; then frame+=(" ${c_y}GPU 부하 종료${c0}"); fi
+            for vendor in $vendors; do
+                label=$(accel_call "$vendor" label)
+                if (( vendor_count > 1 )); then frame+=(" ${c_b}${label}${c0}"); fi
+                local rows=0
+                # 빈 칸이 있어도 열이 밀리지 않게 탭을 공백이 아닌 구분자로 바꿔 읽는다.
+                while IFS=$'\037' read -r chip pci temp limit power util perf state; do
+                    [[ -n $chip ]] || continue
+                    temp=${temp%.*}
+                    [[ $temp =~ ^[0-9]+$ ]] || temp=-
+                    if [[ $temp != - ]] && (( temp > ${amax[$vendor/$chip]:--1} )); then amax[$vendor/$chip]=$temp; fi
+                    shown_limit=$accel_limit
+                    limit=${limit%.*}
+                    if [[ $limit =~ ^[0-9]+$ ]] && (( limit > 0 && limit < shown_limit )); then shown_limit=$limit; fi
+                    col=$c_g
+                    if [[ $temp != - ]]; then
+                        (( temp >= shown_limit - 10 )) && col=$c_y
+                        (( temp >= shown_limit - 2 )) && col=$c_r
+                    fi
+                    printf -v row ' %-14s %-13s %s%5s%s %5s %5s  %11s  %5s  %-14s %s' "${chip:0:14}" "${pci:--}" "$col" "$temp" "$c0" \
+                        "${amax[$vendor/$chip]:--}" "$shown_limit" "${power:--}" "${util:--}" "${perf:--}" "${state:--}"
+                    frame+=("$row")
+                    rows=$((rows+1))
+                done < <(accel_dash_fields "$vendor" "$work" | tr '\t' '\037')
+                if (( ! rows )); then frame+=(" ${c_d}${label} 온도 읽는 중${c0}"); fi
+            done
+            if (( ${#pcie_addrs[@]} )); then
+                local pa pg pw pmg pmw pitem pline= pcount=0
+                for link_addr in "${pcie_addrs[@]}"; do
+                    IFS=$'\037' read -r pa pg pw pmg pmw < <(accel_pcie_link "$link_addr" | tr '\t' '\037')
+                    col=$c_g
+                    local below=0
+                    [[ $pmg != - && ( $pg != "$pmg" || $pw != "$pmw" ) ]] && below=1
+                    (( below )) && col=$c_y
+                    pitem="${pa#0000:} ${col}${pg} ${pw:--}${c0}"
+                    (( below )) && pitem+="${c_d}(최대 ${pmg} ${pmw})${c0}"
+                    if (( pcount && pcount % 4 == 0 )); then frame+=("$pline"); pline=; fi
+                    if [[ -z $pline ]]; then
+                        if (( pcount )); then pline='       '; else pline=" ${c_b}PCIe${c0}  "; fi
+                    else
+                        pline+='  ·  '
+                    fi
+                    pline+=$pitem
+                    pcount=$((pcount+1))
+                done
+                frame+=("$pline")
+            fi
+            if ! dash_alive $accel_pids; then frame+=(" ${c_y}가속기 부하 종료${c0}"); fi
         fi
         line=" ${c_b}CPU${c0}   ${cpu:--}°C (max ${cpu_max/#-1/-}°C)   "
         if [[ -n $cpu_pid ]]; then
@@ -140,6 +176,7 @@ burn_dashboard_loop() {
             line+="${c_d}부하 없음${c0}"
         fi
         frame+=("$line")
+        if [[ -n $mem_pid || -n $disk_pid ]] || (( ! ${burn_phase_only:-0} )); then
         line=" ${c_b}RAM${c0}   "
         if [[ -n $mem_pid ]]; then
             if dash_alive "$mem_pid"; then
@@ -160,6 +197,7 @@ burn_dashboard_loop() {
             line+="${c_d}부하 없음${c0}"
         fi
         frame+=("$line")
+        fi
         local vname vval vstat vcol vitem vline= vcount=0 vbad=0 volts
         # BMC 조회가 파일을 다시 쓰는 동안엔 비어 보일 수 있어 마지막으로 읽은 값을 유지한다
         volts=$(dash_bmc_voltages "$work/dimm-ipmi-load.txt")
@@ -205,11 +243,11 @@ burn_dashboard_loop() {
         fi
         if (( el - last_note >= 30 )); then
             last_note=$el
-            printf -v line '[%s] 경과 %s · CPU %s°C · NVMe %s°C · GPU 최고 %s°C' "$(date +%H:%M:%S)" "$(dash_hms "$el")" \
-                "${cpu:--}" "${nvme:--}" "$(printf '%s\n' "${gmax[@]}" | sort -n | tail -n 1)"
+            printf -v line '[%s] 경과 %s · CPU %s°C · NVMe %s°C · 가속기 최고 %s°C' "$(date +%H:%M:%S)" "$(dash_hms "$el")" \
+                "${cpu:--}" "${nvme:--}" "$( (( ${#amax[@]} )) && printf '%s\n' "${amax[@]}" | sort -n | tail -n 1 || printf '%s' -)"
             if (( tty )); then printf '%s\n' "$line" >> "$work/dashboard.log"; else printf '%s\n' "$line" >&2; fi
         fi
-        dash_alive "$gpu_pid" "$cpu_pid" "$mem_pid" "$disk_pid" || break
+        dash_alive $accel_pids "$cpu_pid" "$mem_pid" "$disk_pid" || break
         sleep 2
     done
     if (( tty )); then printf '\e[?25h\e[?7h' >&3; fi

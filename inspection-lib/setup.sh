@@ -120,6 +120,28 @@ prepare_host_setup() {
     return "$rc"
 }
 
+# 감지된 가속기마다 어댑터의 버닝 도구(RNGD rngd-burn, TT-Burnin 등)를 준비한다.
+# NVIDIA는 CUDA가 버닝 도구이며 --no-cuda면 건너뛴다 (GPU 버닝도 생략됨).
+prepare_accelerator_burn_tools() {
+    local item=$1 vendor label log
+    while IFS= read -r vendor; do
+        [[ -n $vendor ]] || continue
+        if [[ $vendor == nvidia ]] && (( ! install_cuda )); then continue; fi
+        if accel_call "$vendor" burn_tool_ready; then continue; fi
+        label=$(accel_call "$vendor" label)
+        log=raw/setup-$vendor-burn-tool.log
+        if ! run_command_live 7200 "$run_dir/$log" "$run_dir/$log.stderr" \
+            bash "$script_dir/inspection-lib/accel/call.sh" "$vendor" prepare_burn_tool; then
+            cat "$run_dir/$log.stderr" >> "$run_dir/$log"
+            write_result "$item" error "$label 버닝 도구 준비 실패 · 원본: $log" "$log"
+            return 2
+        fi
+        cat "$run_dir/$log.stderr" >> "$run_dir/$log"
+        rm -f -- "$run_dir/$log.stderr"
+    done < <(accel_present)
+    if has_accelerator furiosa-rngd && rngd_cached_build >/dev/null; then rngd_tool_dir=$(rngd_cached_build)/rngd-tools; fi
+}
+
 install_workflow() {
     local rc=0 installed_cuda
     local -a argv=(bash "$setup_script" --no-reboot)
@@ -159,22 +181,9 @@ install_workflow() {
             return 2
         fi
     fi
-    if (( burn_gpu )) && has_accelerator tenstorrent && ! tt_burnin_executable >/dev/null; then
-        if ! run_command_live 3600 "$run_dir/raw/setup-tt-burnin.log" "$run_dir/raw/setup-tt-burnin.stderr" \
-            bash "$script_dir/setup/install-tt-burnin.sh"; then
-            cat "$run_dir/raw/setup-tt-burnin.stderr" >> "$run_dir/raw/setup-tt-burnin.log"
-            write_result 00_prepare error 'TT-Burnin 설치 실패 · 원본: raw/setup-tt-burnin.log' raw/setup-tt-burnin.log
-            stage blocked
-            return 2
-        fi
-    fi
-    if (( burn_gpu )) && has_accelerator furiosa-rngd; then
-        if ! provision_shared_rngd_burn "$run_dir/raw/setup-rngd-burn.log"; then
-            write_result 00_prepare error 'RNGD 버닝 준비 실패 · 원본: raw/setup-rngd-burn.log' raw/setup-rngd-burn.log
-            stage blocked
-            return 2
-        fi
-        rngd_tool_dir=$(rngd_cached_build)/rngd-tools
+    if (( burn_gpu )) && ! prepare_accelerator_burn_tools "${prepare_item:-00_prepare}"; then
+        stage blocked
+        return 2
     fi
     finish_package_tracking || :
     installed=1
@@ -223,7 +232,7 @@ prepare_tests() {
         return 1
     fi
     if [[ $burning == gpu-only ]]; then
-        if ! has_accelerator nvidia && ! has_accelerator tenstorrent && ! has_accelerator furiosa-rngd; then
+        if ! accel_any_present; then
             write_result "${prepare_item:-00_prepare}" error '해당 버닝 프로필에 필요한 가속기가 없습니다.'
             return 1
         fi
@@ -242,6 +251,10 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
         return 1
     fi
+    # 버닝 도구가 없으면 어댑터로 준비한다 (설치를 건너뛴 검수·초기검수 포함). collect는 설치하지 않는다.
+    if (( burn_gpu )) && [[ $mode != collect ]] && ! prepare_accelerator_burn_tools "${prepare_item:-00_prepare}"; then
+        return 1
+    fi
     if (( burn_gpu )) && has_accelerator furiosa-rngd; then
         local cached_rngd
         if [[ -d $manycore_build_dir ]] && ! lock_rngd_build; then
@@ -250,7 +263,7 @@ prepare_tests() {
         fi
         if cached_rngd=$(rngd_cached_build); then rngd_tool_dir="$cached_rngd/rngd-tools"; fi
         if ! rngd_burn_ready && [[ $mode != collect ]]; then
-            write_result "${prepare_item:-00_prepare}" error 'RNGD 버닝 빌드가 없습니다. prepare 또는 setup/build-rngd-burn.sh를 먼저 실행하세요.'
+            write_result "${prepare_item:-00_prepare}" error 'RNGD 버닝 빌드가 없습니다. 원본 raw/setup-furiosa-rngd-burn-tool.log를 확인하세요.'
             return 1
         fi
     fi

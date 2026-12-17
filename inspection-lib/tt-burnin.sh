@@ -48,13 +48,16 @@ tt_burnin_supervise() (
         exec timeout -k 15 "$((seconds+330))" script -qefc 'exec "$TT_INSPECTION_BURNIN"' /dev/null
     ) > "$log" 2>&1 &
     pid=$!
-    tail --pid="$pid" -n +1 -f -- "$log" >&2 &
-    viewer=$!
+    viewer=
+    if [[ ${burn_quiet:-0} != 1 ]]; then
+        tail --pid="$pid" -n +1 -f -- "$log" >&2 &
+        viewer=$!
+    fi
 
     while kill -0 "$pid" 2>/dev/null; do
         if (( stop >= 0 )); then
             if (( SECONDS-stop >= 120 )); then
-                printf '%s\n' 'Tenstorrent 종료 응답 시간이 초과됐습니다.' >&2
+                printf '%s\n' 'Tenstorrent 종료 응답 시간이 초과됐습니다.' >> "$work/supervise.log"
                 kill -TERM "$pid" 2>/dev/null || :
                 if (( status == 0 )); then status=2; fi
                 break
@@ -76,14 +79,14 @@ tt_burnin_supervise() (
                     trigger=$(awk -F '\t' -v limit="$limit" '$2+0>=limit || ($3+0>0 && $2+0>=$3+0) {print; exit}' <<< "$samples")
                     if [[ -n $trigger ]]; then
                         printf 'Tenstorrent 온도 한계 도달 · 칩/온도/장치 한계 %s\n' "$trigger" > "$work/thermal-stop.log"
-                        cat "$work/thermal-stop.log" >&2
+                        if [[ ${burn_quiet:-0} != 1 ]]; then cat "$work/thermal-stop.log" >&2; fi
                         status=2
                     fi
                 fi
             fi
             if (( status == 0 )); then
                 if (( start < 0 && SECONDS-startup >= 180 || start >= 0 && SECONDS-last_sample >= 15 )); then
-                    printf '%s\n' 'Tenstorrent 온도 데이터를 읽을 수 없어 종료합니다.' >&2
+                    printf '%s\n' 'Tenstorrent 온도 데이터를 읽을 수 없어 종료합니다.' >> "$work/supervise.log"
                     status=2
                 elif (( start < 0 || SECONDS-start < seconds )); then
                     sleep 1
@@ -97,7 +100,7 @@ tt_burnin_supervise() (
     done
     wait "$pid" || rc=$?
     exec {input}>&-
-    wait "$viewer" || :
+    if [[ -n $viewer ]]; then wait "$viewer" || :; fi
     if (( status )); then exit "$status"; fi
     if (( rc || start < 0 || stop < 0 )) ||
         ! grep -Fq 'Stopping TT-Burnin workload' "$log" ||
@@ -106,48 +109,49 @@ tt_burnin_supervise() (
     fi
 )
 
-record_tt_burnin() {
-    local append_result=$1 work="$run_dir/burnin-tt" raw=raw/25_tt_burnin.log
-    local executable rc=0 status=collected report pid cpu_watch index previous device_lock
+# 버닝 시작: 성공하면 accel_burn_pid에 부하 PID를 둔다. 실패 사유는 burnin-tt/start-error.txt.
+tt_burn_start() {
+    local run_dir=$1 work="$1/burnin-tt" raw=raw/25_tt_burnin.log executable previous
+    accel_burn_pid=
     if [[ -d $work ]]; then
         previous=$(mktemp -d -- "$run_dir/burnin-tt-previous.XXXXXXXX") || return
         mv -T -- "$work" "$previous/work" || return
         if [[ -f $run_dir/$raw ]]; then mv -- "$run_dir/$raw" "$previous/burn.terminal.log" || return; fi
     fi
-    mkdir -- "$work"
-    exec {device_lock}> /run/lock/manycore-tenstorrent.lock
-    if ! flock -xn "$device_lock"; then
-        status=error
-        report='다른 Tenstorrent 버닝 또는 펌웨어 업데이트가 실행 중입니다.'
-        printf '%s\n' "$report" > "$run_dir/$raw"
+    mkdir -- "$work" || return
+    exec {tt_device_lock}> /run/lock/manycore-tenstorrent.lock
+    if ! flock -xn "$tt_device_lock"; then
+        printf '%s\n' '다른 Tenstorrent 버닝 또는 펌웨어 업데이트가 실행 중입니다.' > "$work/start-error.txt"
     elif ! executable=$(tt_burnin_executable); then
-        status=error
-        report='TT-Burnin이 준비되지 않았습니다. setup/install-tt-burnin.sh를 실행하세요.'
-        printf '%s\n' "$report" > "$run_dir/$raw"
+        printf '%s\n' 'TT-Burnin이 준비되지 않았습니다. setup/install-tt-burnin.sh를 실행하세요.' > "$work/start-error.txt"
     elif ! timeout -k 5 30 bash "$script_dir/inspection-lib/accelerators.sh" tenstorrent \
         > "$work/device-info.log" 2>&1; then
-        status=error
-        report='TT-SMI가 Tenstorrent 보드를 인식하지 못해 버닝을 시작하지 않았습니다.'
+        printf '%s\n' 'TT-SMI가 Tenstorrent 보드를 인식하지 못해 버닝을 시작하지 않았습니다.' > "$work/start-error.txt"
         cp -- "$work/device-info.log" "$run_dir/$raw"
+    fi
+    if [[ -s $work/start-error.txt ]]; then
+        [[ -s $run_dir/$raw ]] || cp -- "$work/start-error.txt" "$run_dir/$raw"
+        return 2
+    fi
+    timestamp > "$work/idle-measured-at.txt"
+    idle_platform_temperatures | awk -F '\t' '$1=="NPU" && $2~/^tenstorrent\// {print}' > "$work/idle.tsv" || :
+    tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "$(accel_temp_limit)" &
+    accel_burn_pid=$!
+}
+
+# 버닝 결과를 25_burnin에 붙인다. <run_dir> <부하 종료 코드> <25_burnin을 새로 쓸지 0/1>
+tt_burn_finish() {
+    local run_dir=$1 rc=$2 append_result=$3 work="$1/burnin-tt" raw=raw/25_tt_burnin.log status=collected report
+    if [[ -s $work/start-error.txt ]]; then
+        status=error
+        report=$(cat "$work/start-error.txt")
     else
-        timestamp > "$work/idle-measured-at.txt"
-        idle_platform_temperatures | awk -F '\t' '$1=="NPU" && $2~/^tenstorrent\// {print}' > "$work/idle.tsv" || :
-        tt_burnin_supervise "$executable" "$work" "$run_dir/$raw" "$burn_seconds" "${gpu_temp_limit:-75}" &
-        pid=$!
-        index=${#active[@]}
-        printf 'measured_at,source,sensor,temperature_c\n' > "$work/temperatures.csv"
-        thermal_watch "$work" CPU '' "$pid" &
-        cpu_watch=$!
-        active+=("$pid" "$cpu_watch")
-        wait_for_burn_process "$pid" || rc=$?
-        wait "$cpu_watch" || :
-        unset "active[$index]" "active[$((index+1))]"
         if [[ -s $work/thermal-stop.log ]]; then
             thermal_abort=1
             cat "$work/thermal-stop.log" >> "$run_dir/$raw"
         fi
         if (( rc )); then status=error; fi
-        if [[ $(wc -l < "$work/temperatures.tsv") -gt 1 ]]; then burn_ran=1; fi
+        if [[ -r $work/temperatures.tsv && $(wc -l < "$work/temperatures.tsv") -gt 1 ]]; then burn_ran=1; fi
         report=$(printf 'Tenstorrent TT-Burnin · 전체 칩 · 요청 %s초 · 종료 코드 %s\n\n' "$burn_seconds" "$rc"
             awk -F '\t' 'BEGIN {print "부하 전 장치 | 센서 | 온도 (°C)"}
                 {print $2 " | " $3 " | " $4}
@@ -156,20 +160,14 @@ record_tt_burnin() {
             awk -F '\t' 'BEGIN {print "부하 중 칩 ID | 최대 온도 (°C)"}
                 NR>1 {if(!($2 in peak) || $3+0>peak[$2]+0) peak[$2]=$3}
                 END {for (id in peak) print id " | " peak[id]; if(NR<=1) print "부하 중 온도 미수집"}' \
-                "$work/temperatures.tsv")
+                "$work/temperatures.tsv" 2>/dev/null)
         if grep -Fq 'Failed to set power state' "$run_dir/$raw"; then
             report+=$'\n\n''전력 상태 설정 실패 · TT-Burnin이 펌웨어 18.12.0 이상 또는 전원 사이클 확인을 요구했습니다.'
         fi
+        if [[ -s $work/thermal-stop.log ]]; then report+=$'\n\n'"$(cat "$work/thermal-stop.log")"; fi
+        if [[ -s $work/supervise.log ]]; then report+=$'\n\n'"$(cat "$work/supervise.log")"; fi
     fi
-    if [[ -s $work/thermal-stop.log ]]; then report+=$'\n\n'"$(cat "$work/thermal-stop.log")"; fi
     report+=$'\n\n'"원본: $raw"
-    if (( append_result )); then
-        printf '\n%s\n' "$report" | format_report_log | align_report_tables >> "$run_dir/25_burnin.log"
-    else
-        write_result 25_burnin "$status" "$report" "$raw"
-    fi
-    exec {device_lock}<&-
-    update_manifest --arg status "$status" --arg raw "$raw" '
-        .items["25_burnin"].tenstorrent={status:$status,raw:$raw}
-        | if $status=="error" then .items["25_burnin"].status="error" else . end'
+    if [[ -n ${tt_device_lock:-} ]]; then exec {tt_device_lock}<&-; tt_device_lock=; fi
+    accel_append_burn_result tenstorrent "$status" "$raw" "$report" "$append_result"
 }

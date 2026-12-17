@@ -268,11 +268,15 @@ wait_for_burn_process() {
     return "$rc"
 }
 
+# run_burnin <nvidia 0/1> "<NVIDIA 외 가속기 벤더 id>"
+# CPU·RAM·NVMe·NVIDIA 부하와 다른 가속기 부하(어댑터 burn_start)를 동시에 시작하고, 온도 감시·대시보드를 공통으로 붙인다.
 run_burnin() {
-    local nvidia=$1 work="$run_dir/burnin" burn_pid= cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
+    local nvidia=$1 npu_vendors=${2:-} work="$run_dir/burnin" burn_pid= cpu_pid= mem_pid= disk_pid= data sample thermal finished previous
+    local vendor label accel_pids= dash_vendors= npu_rc
+    local -A npu_pid=() npu_status=()
     local burn_output_fd burn_output_pid dash=0 dash_pid=
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
-    local profile='CPU + RAM' disk_result='생략' mem_result='생략' ram_plan memory_status gpu_target='생략' accelerator=
+    local profile='CPU + RAM' disk_result='생략' mem_result='생략' ram_plan memory_status gpu_target='생략'
     local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads=() thermal_watchers=() burn_args=(--skip-version-check)
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
@@ -284,11 +288,16 @@ run_burnin() {
     if (( nvidia )); then
         profile+=' + GPU'
         gpu_target=$burn_gpus
-        accelerator=GPU
     fi
+    for vendor in $npu_vendors; do
+        label=$(accel_call "$vendor" label)
+        profile+=" + $label"
+    done
     if (( ! burn_cpu )); then
-        profile='NVIDIA GPU 단독'
-        mem_result='GPU 단독 모드에서 생략'
+        profile=${profile#'CPU + RAM + '}
+        if [[ $profile == GPU ]]; then profile='NVIDIA GPU'; fi
+        profile="$profile 단독"
+        mem_result='가속기 단독 모드에서 생략'
         disk_result=$mem_result
         ram_plan='CPU·RAM·디스크 부하 생략'
         burn_args+=(--no-cpu)
@@ -386,21 +395,38 @@ run_burnin() {
         workloads+=("$disk_pid")
     fi
     burn_quiet=$dash
-    start_thermal_guard "$work" "$accelerator" "${workloads[@]}"
-    burn_dashboard_loop "$work" "$nvidia" "$burn_pid" "$cpu_pid" "$mem_pid" "$disk_pid" &
+    if (( nvidia )); then dash_vendors=nvidia; accel_pids=$burn_pid; fi
+    # NVIDIA 외 가속기: 어댑터가 부하를 시작하고 PID를 돌려준다. 시작하지 못하면 burn_finish가 사유를 기록한다.
+    for vendor in $npu_vendors; do
+        accel_burn_pid=
+        if accel_call "$vendor" burn_start "$run_dir" && [[ -n $accel_burn_pid ]]; then
+            npu_pid[$vendor]=$accel_burn_pid
+            active+=("$accel_burn_pid")
+            workloads+=("$accel_burn_pid")
+            accel_pids+=" $accel_burn_pid"
+            dash_vendors+=" $vendor"
+            printf '%s 버닝 시작 · 전체 칩 · %s초\n' "$(accel_call "$vendor" label)" "$burn_seconds" >&2
+        else
+            npu_status[$vendor]=2
+            printf '%s 버닝을 시작하지 못했습니다. 결과에 사유를 기록합니다.\n' "$(accel_call "$vendor" label)" >&2
+        fi
+    done
+    start_thermal_guard "$work" "$dash_vendors" "${workloads[@]}"
+    burn_dashboard_loop "$work" "$dash_vendors" "$accel_pids" "$cpu_pid" "$mem_pid" "$disk_pid" &
     dash_pid=$!
     delay=$((burn_seconds / 3))
     (( delay < 1 )) && delay=1
     (( delay > 20 )) && delay=20
     if (( ! burn_cancelled )); then sleep "$delay" || :; fi
-    if [[ -n $burn_pid ]]; then
-        if (( ! burn_cancelled )) && kill -0 "$burn_pid" 2>/dev/null; then
-            if (( dash )); then
-                pcie 'Burn-In 실행 중' 2>> "$work/pcie-during-burn.log" || (( burn_cancelled ))
-            else
-                pcie 'Burn-In 실행 중' || (( burn_cancelled ))
-            fi
+    # 부하가 걸린 상태의 PCIe 링크 세대·폭을 기록한다 (12_pcie). 어떤 가속기든 부하 중이면 측정.
+    if (( ! burn_cancelled )) && [[ -n $accel_pids ]] && dash_alive $accel_pids; then
+        if (( dash )); then
+            pcie 'Burn-In 실행 중' 2>> "$work/pcie-during-burn.log" || (( burn_cancelled ))
+        else
+            pcie 'Burn-In 실행 중' || (( burn_cancelled ))
         fi
+    fi
+    if [[ -n $burn_pid ]]; then
         wait_for_burn_process "$burn_pid" || burn_rc=$?
         if ! wait "$burn_output_pid"; then
             status=error
@@ -410,6 +436,12 @@ run_burnin() {
     if [[ -n $cpu_pid ]]; then wait_for_burn_process "$cpu_pid" || cpu_rc=$?; fi
     if [[ -n $mem_pid ]]; then wait_for_burn_process "$mem_pid" || mem_rc=$?; mem_result=$mem_rc; fi
     if [[ -n $disk_pid ]]; then wait_for_burn_process "$disk_pid" || disk_rc=$?; fi
+    for vendor in "${!npu_pid[@]}"; do
+        npu_rc=0
+        wait_for_burn_process "${npu_pid[$vendor]}" || npu_rc=$?
+        npu_status[$vendor]=$npu_rc
+        burn_ran=1
+    done
     finished=$(timestamp)
     wait "$dash_pid" 2>/dev/null || :
     burn_quiet=0
@@ -489,7 +521,8 @@ run_burnin() {
         done
     } > "$run_dir/raw/25_burnin.log"
     for sample in "$work"/{cpu,memory}.log; do
-        if [[ -s $sample ]]; then
+        # 대시보드 사용 중에는 원본 로그를 화면에 쏟지 않는다 (결과 파일에 있음).
+        if (( ! dash )) && [[ -s $sample ]]; then
             printf '[동시 부하 로그] %s\n' "${sample##*/}" >&2
             cat -- "$sample" >&2
         fi
@@ -502,6 +535,9 @@ run_burnin() {
     write_result 25_burnin "$status" "$(printf '검수 유형: %s | 동시 부하: %s\nGPU 버닝 대상: %s\n요청 시간: %s초\n버닝 종료 코드 %s | Memory %s | Disk %s\n%s\n\n%s%s' \
         "$release_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
         "$ram_plan" "$thermal" "$extra")" raw/25_burnin.log
+    for vendor in $npu_vendors; do
+        accel_call "$vendor" burn_finish "$run_dir" "${npu_status[$vendor]:-2}" 1 || :
+    done
 }
 
 record_idle_cooldown() {
@@ -657,8 +693,9 @@ write_burnin_temperature_csv() {
             next
         }
         !wide && NF==4 {
-            if ($2=="RNGD") emit($1,"","NPU",$3,"Core",$4)
-            else emit($1,"",$2,"",$3,$4)
+            # source: CPU·GPU 외에는 가속기 어댑터의 thermal_source (RNGD, TT …) → NPU
+            if ($2=="CPU" || $2=="GPU") emit($1,"",$2,"",$3,$4)
+            else emit($1,"","NPU",$3,"Core",$4)
         }
         END {
             header="Timestamp"
@@ -695,7 +732,7 @@ publish_burnin_temperatures() (
 )
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0
+    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors=
     local -a mem=()
     if (( ! nvme_burn )); then
         if [[ $burning == full ]]; then
@@ -710,19 +747,23 @@ run_stress_tests() {
         write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
     fi
     if (( burn_gpu )) && has_accelerator nvidia; then nvidia=1; fi
+    if (( burn_gpu )); then
+        local vendor
+        for vendor in $(accel_present); do
+            [[ $vendor != nvidia ]] || continue
+            # 버닝 도구는 prepare 단계에서 준비한다. collect처럼 설치하지 않는 모드에서 도구가 없으면 그 장치만 생략.
+            if ! accel_call "$vendor" burn_tool_ready; then
+                printf '%s 버닝 도구가 없어 이 장치의 버닝을 생략합니다.\n' "$(accel_call "$vendor" label)" >&2
+                continue
+            fi
+            npu_vendors+="$vendor "
+        done
+    fi
     trap cancel_burn INT
-    if (( nvidia || burn_cpu || nvme_burn )); then
-        run_burnin "$nvidia"
+    if (( nvidia || burn_cpu || nvme_burn )) || [[ -n ${npu_vendors// /} ]]; then
+        run_burnin "$nvidia" "$npu_vendors"
         primary_burn=1
         clean_scratch
-    fi
-    if (( burn_gpu && ! thermal_abort && ! burn_cancelled )) && has_accelerator furiosa-rngd && rngd_burn_ready; then
-        record_rngd_burn "$primary_burn"
-        primary_burn=1
-    fi
-    if (( burn_gpu && ! thermal_abort && ! burn_cancelled )) && has_accelerator tenstorrent; then
-        record_tt_burnin "$primary_burn"
-        primary_burn=1
     fi
     if (( ! primary_burn )); then
         write_result 25_burnin not_collected "${gpu_burn_skip_reason:-실행 가능한 부하 대상 없음} · $burning"

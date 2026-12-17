@@ -42,6 +42,8 @@ if [[ ! -r $script_dir/install-projects.sh ]]; then
     exit 1
 fi
 source "$script_dir/../inspection-lib/accelerators.sh"
+# 어댑터의 설치 스크립트는 이 스크립트와 같은 폴더에서 찾는다.
+accel_setup_dir=$script_dir
 source "$script_dir/../inspection-lib/package-origins.sh"
 if [[ ${MANYCORE_PACKAGE_TRACKING:-} != 1 ]]; then
     begin_package_tracking || printf '검수 설치 전 패키지 목록을 기록할 수 없습니다.\n' >&2
@@ -95,29 +97,37 @@ if grep -q '^unsupported:' <<< "$accelerators"; then
     printf 'An accelerator PCI ID has no supported driver mapping.\n' | as_manycore_operator tee -a -- "$log_file" >&2
     exit 2
 fi
-if has_accelerator nvidia; then
-    nvidia_stage='Installing the NVIDIA driver, CUDA Toolkit and NCCL'
-    case " ${nvidia_flags[*]} " in
-        *' --no-cuda '*) nvidia_stage='Installing the NVIDIA driver only (--no-cuda)' ;;
-        *' --no-nccl '*) nvidia_stage='Installing the NVIDIA driver and CUDA Toolkit (--no-nccl)' ;;
-    esac
-    run_stage "$nvidia_stage" bash "$script_dir/install-nvidia.sh" --non-interactive "${nvidia_flags[@]}" "$@"
-elif (( $# )); then
+# 가속기별 드라이버 설치는 inspection-lib/accel/의 어댑터가 맡는다. 버전 인자는 NVIDIA에만 넘긴다.
+if (( $# )) && ! has_accelerator nvidia; then
     printf 'NVIDIA/CUDA versions were specified, but no NVIDIA GPU was detected.\n' >&2
     exit 2
 fi
 while IFS= read -r vendor; do
-    case "$vendor" in
-        tenstorrent)
-            run_stage 'Installing the Tenstorrent driver' bash "$script_dir/install-tenstorrent.sh"
-            ;;
-        furiosa-rngd|furiosa-warboy)
-            furiosa_args=()
-            if [[ ${MANYCORE_DEFER_RNGD_BUILD:-0} == 1 ]]; then furiosa_args+=(--driver-only); fi
-            run_stage "Installing $vendor driver" bash "$script_dir/install-furiosa.sh" "${furiosa_args[@]}" "${vendor#furiosa-}"
-            ;;
-    esac
-done <<< "$accelerators"
+    [[ -n $vendor ]] || continue
+    vendor_args=()
+    stage_title="Installing the $(accel_call "$vendor" label) driver"
+    if [[ $vendor == nvidia ]]; then
+        vendor_args=("${nvidia_flags[@]}" "$@")
+        case " ${nvidia_flags[*]} " in
+            *' --no-cuda '*) stage_title='Installing the NVIDIA driver only (--no-cuda)' ;;
+            *' --no-nccl '*) stage_title='Installing the NVIDIA driver and CUDA Toolkit (--no-nccl)' ;;
+            *) stage_title='Installing the NVIDIA driver, CUDA Toolkit and NCCL' ;;
+        esac
+    fi
+    if [[ $vendor == nvidia ]]; then
+        run_stage "$stage_title" accel_call nvidia install_driver full "${vendor_args[@]}"
+    else
+        run_stage "$stage_title" accel_call "$vendor" install_driver full
+    fi
+    # RNGD rngd-burn 같은 버닝 도구: 검수 흐름(MANYCORE_DEFER_RNGD_BUILD=1)에서는 설치 단계 뒤에 따로 준비한다.
+    # --no-cuda면 NVIDIA 버닝 도구(CUDA)는 설치하지 않는다.
+    if [[ ${MANYCORE_DEFER_RNGD_BUILD:-0} != 1 ]] && ! [[ $vendor == nvidia && " ${nvidia_flags[*]} " == *' --no-cuda '* ]]; then
+        run_stage "Preparing the $(accel_call "$vendor" label) burn-in tool" accel_call "$vendor" prepare_burn_tool
+    fi
+done < <(accel_present)
+if has_accelerator furiosa-warboy; then
+    run_stage 'Installing furiosa-warboy driver' bash "$script_dir/install-furiosa.sh" warboy
+fi
 
 if (( install_docker )); then
     docker_args=()
