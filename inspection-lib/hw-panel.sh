@@ -94,10 +94,29 @@ hwp_milli() {
 
 hwp_first() { local f; for f in "$@"; do [[ -e $f ]] && { printf '%s' "$f"; return 0; }; done; return 1; }
 
+# ── 공용 센서 파서 (온도 감시·유휴 온도·DIMM 기록·HW 패널이 같이 쓴다) ──
+
+# CPU 온도 센서: "센서<TAB>°C" (lm-sensors의 Tctl·Tdie·Package id N·Core N)
+cpu_sensor_temps() {
+    LC_ALL=C timeout -k 1 4 sensors 2>/dev/null | awk -F: '
+        /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/ {
+            value=$2
+            sub(/^[[:space:]]*\+?/, "", value)
+            if (match(value, /^[0-9]+(\.[0-9]+)?/)) print $1 "\t" substr(value,RSTART,RLENGTH)
+        }'
+}
+
+# ipmitool sensor 출력 → "이름<TAB>값<TAB>단위(소문자)<TAB>상태(소문자)", 숫자 값만. 인자 파일이 없으면 stdin.
+# 온도 단위는 $ipmi_celsius 정규식으로 고른다.
+ipmi_celsius='^(degrees? +c|celsius)$'
+ipmi_sensor_rows() {
+    awk -F'|' -v OFS='\t' '
+        {for (i=1; i<=4; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)}
+        $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {gsub(/\t/, " ", $1); print $1, $2, tolower($3), tolower($4)}' "$@"
+}
+
 hwp_cpu_temp_now() {
-    LC_ALL=C timeout -k 1 3 sensors 2>/dev/null | awk -F: '
-        /^(Tctl|Package id [0-9]+):/ {v=$2; sub(/^[[:space:]]*\+?/, "", v); sub(/[^0-9.].*/, "", v); if (v+0 > m) m=v+0; f=1}
-        END {if (f) printf "%d", m}'
+    cpu_sensor_temps | awk -F '\t' '{if ($2+0 > m) m=$2+0; f=1} END {if (f) printf "%d", m}'
 }
 
 # BMC 센서 파일 → "이름<TAB>값<TAB>상태" (단위 정규식에 맞는 것, 상태가 ok가 아닌 것부터)
@@ -105,19 +124,18 @@ hwp_cpu_temp_now() {
 hwp_bmc_rows() {
     local source=$1 unit=$2 include=${3:-} exclude=${4:-}
     [[ -s $source ]] || return 0
-    awk -F'|' -v unit="$unit" -v inc="$include" -v exc="$exclude" '
-        {for (i=1; i<=4; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)}
-        tolower($3) ~ unit && $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {
+    ipmi_sensor_rows "$source" | awk -F '\t' -v unit="$unit" -v inc="$include" -v exc="$exclude" '
+        $3 ~ unit {
             name=$1
             gsub(/^(VOLT|TEMP|FAN)_/, "", name); gsub(/_(TEMP|Temp)$/, "", name)
             if (inc != "" && tolower(name) !~ inc) next
             if (exc != "" && tolower(name) ~ exc) next
             val=($2 ~ /\./ ? sprintf("%.2f", $2+0) : $2)
             if (tolower(unit) ~ /degree|rpm/) val=sprintf("%d", $2+0)
-            row=sprintf("%s\t%s\t%s", name, val, tolower($4))
-            if (tolower($4) == "ok" || $4 == "") ok[++n]=row; else print row
+            row=sprintf("%s\t%s\t%s", name, val, $4)
+            if ($4 == "ok" || $4 == "") ok[++n]=row; else print row
         }
-        END {for (i=1; i<=n; i++) print ok[i]}' "$source"
+        END {for (i=1; i<=n; i++) print ok[i]}'
 }
 
 # 한 줄에 per개씩, 최대 max개 "이름 값" 격자. stdin: 이름<TAB>값<TAB>상태
@@ -217,7 +235,7 @@ hw_panel_lines() {
     fi
     [[ -n ${hwp_mem_note:-} ]] && line+="   · ${hwp_mem_note}"
     frame+=("$line")
-    hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" '^degrees? +c$|^celsius$' 'dimm|ddr' | sort -t $'\t' -k1,1V) || :
+    hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) || :
 
     # 디스크: /proc/diskstats 차이로 MB/s·IOPS·busy, 온도·임계값은 sysfs hwmon(nvme, drivetemp)
     local hdr dev ctrl model temp warn crit maj min rd rs wr ws ticks rest2 drows=0 nv=
@@ -289,7 +307,7 @@ hw_panel_lines() {
     # BMC: 전압 전체, 온도(DIMM 제외), 팬
     if [[ -s ${hwp_ipmi:-} ]]; then
         hwp_grid 'BMC V' 5 20 < <(hwp_bmc_rows "$hwp_ipmi" '^volts?$') || :
-        hwp_grid 'BMC T' 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" '^degrees? +c$|^celsius$' '' 'dimm|ddr') || :
+        hwp_grid 'BMC T' 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') || :
         hwp_grid 'FAN  ' 6 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
     else
         frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (root·ipmitool 필요)${hwp_c0}")

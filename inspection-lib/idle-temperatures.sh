@@ -116,11 +116,10 @@ idle_nvme_smart_temperatures() {
 }
 
 idle_bmc_temperatures() {
-    LC_ALL=C timeout -k 1 12 ipmitool sensor 2>/dev/null |
-        awk -F'|' -v OFS='\t' '
+    LC_ALL=C timeout -k 1 12 ipmitool sensor 2>/dev/null | ipmi_sensor_rows |
+        awk -F '\t' -v OFS='\t' -v unit="$ipmi_celsius" '
             {
-                for (i=1;i<=3;i++) gsub(/^[[:space:]]+|[[:space:]]+$/,"",$i)
-                if (tolower($3) !~ /^(degrees? +c|celsius)$/ || $2 !~ /^-?[0-9]+(\.[0-9]+)?$/) next
+                if ($3 !~ unit) next
                 sensor=tolower($1)
                 category="System"
                 if (sensor ~ /dimm|memory|ddr/) category="DIMM"

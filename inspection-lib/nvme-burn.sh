@@ -20,6 +20,24 @@ root_nvme_scratch_base() {
     return 1
 }
 
+# 원시(읽기 전용) 대상 추가: NVMe 네임스페이스를 컨트롤러·시리얼마다 하나씩 nvme_mounts에 "디스크<TAB>-<TAB>-"로 넣는다.
+# select_nvme_burn_mounts 안에서 부른다 (inventory·controllers·serials를 함께 쓴다). 인자: 제외할 디스크 목록(줄바꿈)
+add_raw_nvme_targets() {
+    local skip=$1 list disk serial controller
+    list=$(jq -r '
+        .blockdevices[] | select(.type=="disk" and (.path|test("^/dev/nvme[0-9]+n[0-9]+$")))
+        | [.path, (.serial | if .==null or .=="" then "-" else . end)] | @tsv' <<< "$inventory") || return 1
+    while IFS=$'\t' read -r disk serial; do
+        [[ -n $disk ]] || continue
+        if [[ -n $skip ]] && grep -Fxq -- "$disk" <<< "$skip"; then continue; fi
+        controller=${disk%n*}
+        if [[ ${controllers[$controller]:-} || ( $serial != - && ${serials[$serial]:-} ) ]]; then continue; fi
+        controllers[$controller]=1
+        if [[ $serial != - ]]; then serials[$serial]=1; fi
+        nvme_mounts+=("$disk"$'\t-\t-')
+    done <<< "$list"
+}
+
 select_nvme_burn_mounts() {
     local inventory candidates disk serial partition mount controller root_device roots root_nvme= mounted options space
     local -A controllers=() serials=()
@@ -37,17 +55,7 @@ select_nvme_burn_mounts() {
     nvme_mounts=()
     if fio_profile_read_only; then
         # 읽기 전용 프로필: 마운트·루트 여부와 상관없이 NVMe 원시 장치를 컨트롤러마다 하나씩 읽기만 한다 (쓰기·임시 파일 없음)
-        candidates=$(jq -r '
-            .blockdevices[] | select(.type=="disk" and (.path|test("^/dev/nvme[0-9]+n[0-9]+$")))
-            | [.path, (.serial | if .==null or .=="" then "-" else . end)] | @tsv' <<< "$inventory") || return 1
-        while IFS=$'\t' read -r disk serial; do
-            [[ -n $disk ]] || continue
-            controller=${disk%n*}
-            if [[ ${controllers[$controller]:-} || ( $serial != - && ${serials[$serial]:-} ) ]]; then continue; fi
-            controllers[$controller]=1
-            if [[ $serial != - ]]; then serials[$serial]=1; fi
-            nvme_mounts+=("$disk"$'\t-\t-')
-        done <<< "$candidates"
+        add_raw_nvme_targets "" || return 1
         (( ${#nvme_mounts[@]} > 0 ))
         return
     fi
@@ -83,18 +91,7 @@ select_nvme_burn_mounts() {
         nvme_mounts+=("$disk"$'\t'"$partition"$'\t'"$mount")
     done <<< "$candidates"
     if [[ -z $scratch ]]; then
-        candidates=$(jq -r '
-            .blockdevices[] | select(.type=="disk" and (.path|test("^/dev/nvme[0-9]+n[0-9]+$")))
-            | [.path, (.serial | if .==null or .=="" then "-" else . end)] | @tsv' <<< "$inventory") || return 1
-        while IFS=$'\t' read -r disk serial; do
-            [[ -n $disk ]] || continue
-            if grep -Fxq -- "$disk" <<< "$roots"; then continue; fi
-            controller=${disk%n*}
-            if [[ ${controllers[$controller]:-} || ( $serial != - && ${serials[$serial]:-} ) ]]; then continue; fi
-            controllers[$controller]=1
-            if [[ $serial != - ]]; then serials[$serial]=1; fi
-            nvme_mounts+=("$disk"$'\t-\t-')
-        done <<< "$candidates"
+        add_raw_nvme_targets "$roots" || return 1
     fi
     (( ${#nvme_mounts[@]} > 0 ))
 }

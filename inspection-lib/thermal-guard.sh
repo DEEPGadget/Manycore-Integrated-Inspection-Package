@@ -2,13 +2,7 @@
 thermal_sample() {
     local sensor=$1 work=$2 previous
     case "$sensor" in
-        CPU)
-            LC_ALL=C timeout -k 1 4 sensors 2>/dev/null | awk -F: '
-                /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/ {
-                    value=$2
-                    sub(/^[[:space:]]*\+?/, "", value)
-                    if (match(value, /^[0-9]+(\.[0-9]+)?/)) print $1 "\t" substr(value,RSTART,RLENGTH)
-                }' ;;
+        CPU) cpu_sensor_temps ;;
         ACCEL:*)
             # 가속기 온도는 벤더 어댑터(inspection-lib/accel/)에서 읽는다. NVIDIA는 --gpus 대상만.
             accel_temps_pairs "${sensor#ACCEL:}" ;;

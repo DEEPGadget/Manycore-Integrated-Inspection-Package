@@ -75,6 +75,17 @@ accel_nvidia_inventory() {
 accel_nvidia_info() { show_nvidia_with_serials; }
 
 # 대시보드 행: 칩<TAB>PCI<TAB>°C<TAB>한계<TAB>전력<TAB>사용률<TAB>성능<TAB>상태
+# gadget-burn.csv 에서 GPU별 마지막 행의 TFLOPS·Peak% (열 이름으로 찾는다)
+nvidia_gadget_latest() {
+    local csv=$1
+    [[ -s $csv ]] || return 0
+    tail -n 400 -- "$csv" | awk -F, -v header="$(grep -m1 '^timestamp,' "$csv")" '
+        BEGIN {n=split(header, h, ","); for (i=1; i<=n; i++) col[h[i]]=i}
+        /^#/ || /^timestamp,/ || !("gpu_id" in col) || !("tflops" in col) {next}
+        {id=$(col["gpu_id"]); tf[id]=$(col["tflops"]); pk[id]=("peak_pct" in col ? $(col["peak_pct"]) : "-")}
+        END {for (id in tf) print id, tf[id], (pk[id]=="" ? "-" : pk[id])}'
+}
+
 accel_nvidia_dash_fields() {
     local work=$1 reasons=clocks_event_reasons
     local -A tflops=() peak=()
@@ -83,7 +94,7 @@ accel_nvidia_dash_fields() {
     while read -r id tf pk; do
         [[ -n $id ]] || continue
         tflops[$id]=$tf; peak[$id]=$pk
-    done < <(dash_gadget_latest "$work/gadget-burn.csv")
+    done < <(nvidia_gadget_latest "$work/gadget-burn.csv")
     while IFS=, read -r idx temp pw pl util bus sw hw brake; do
         idx=${idx// /}; temp=${temp// /}; pw=${pw// /}; pl=${pl// /}; util=${util// /}
         bus=${bus// /}; bus=${bus,,}; bus=${bus: -12}

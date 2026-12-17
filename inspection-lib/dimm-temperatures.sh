@@ -10,15 +10,8 @@ dimm_snapshot() {
         return 1
     fi
     mv -f -- "$source.tmp" "$source" || return 1
-    awk -F'|' -v stamp="$stamp" -v phase="$phase" '
-      {
-        for (i=1; i<=3; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i)
-        if (tolower($1) ~ /dimm/ && tolower($3) ~ /^(degrees? +c|celsius)$/ &&
-            $2 ~ /^-?[0-9]+(\.[0-9]+)?$/) {
-          gsub(/\t/, " ", $1)
-          printf "%s\t%s\t%s\t%s\n", stamp, phase, $1, $2
-        }
-      }' "$source" >> "$work/dimm-temperatures.tsv"
+    ipmi_sensor_rows "$source" | awk -F '\t' -v stamp="$stamp" -v phase="$phase" -v unit="$ipmi_celsius" '
+        tolower($1) ~ /dimm/ && $3 ~ unit {printf "%s\t%s\t%s\t%s\n", stamp, phase, $1, $2}' >> "$work/dimm-temperatures.tsv"
 }
 
 dimm_summary() {

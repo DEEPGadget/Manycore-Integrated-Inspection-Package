@@ -24,15 +24,19 @@ dash_bar() {
     printf '%s' "$out"
 }
 
-# gadget-burn.csv 에서 GPU별 마지막 행의 TFLOPS·Peak% (열 이름으로 찾는다)
-dash_gadget_latest() {
-    local csv=$1
-    [[ -s $csv ]] || return 0
-    tail -n 400 -- "$csv" | awk -F, -v header="$(grep -m1 '^timestamp,' "$csv")" '
-        BEGIN {n=split(header, h, ","); for (i=1; i<=n; i++) col[h[i]]=i}
-        /^#/ || /^timestamp,/ || !("gpu_id" in col) || !("tflops" in col) {next}
-        {id=$(col["gpu_id"]); tf[id]=$(col["tflops"]); pk[id]=("peak_pct" in col ? $(col["peak_pct"]) : "-")}
-        END {for (id in tf) print id, tf[id], (pk[id]=="" ? "-" : pk[id])}'
+# 화면 틀: 호출한 쪽이 local로 선언한 c_*·rule에 값을 채우고, tty면 fd 3을 터미널로 열어 커서를 숨긴다.
+# TERM·INT에는 <정리 명령>을 실행하고 화면을 되돌린 뒤 끝낸다. dash_open <정리 명령>
+dash_open() {
+    c_r=$'\e[31m' c_g=$'\e[32m' c_y=$'\e[33m' c_c=$'\e[36m' c_d=$'\e[2m' c_b=$'\e[1m' c0=$'\e[0m'
+    rule='────────────────────────────────────────────────────────────────────────────────────────────'
+    exec 3>/dev/null
+    if (( tty )); then exec 3>/dev/tty; printf '\e[?25l\e[?7l' >&3; fi
+    trap "$1; dash_close; exit 0" TERM INT
+}
+
+dash_close() {
+    if (( tty )); then printf '\e[?25h\e[?7h' >&3; fi
+    return 0
 }
 
 dash_alive() {
@@ -122,8 +126,7 @@ burn_dashboard_loop() {
     local hwp_cpu_note hwp_mem_note hwp_disk_note
     local -a frame=() pcie_addrs=()
     local -A amax=()
-    local c_r=$'\e[31m' c_g=$'\e[32m' c_y=$'\e[33m' c_c=$'\e[36m' c_d=$'\e[2m' c_b=$'\e[1m' c0=$'\e[0m'
-    local rule='────────────────────────────────────────────────────────────────────────────────────────────'
+    local c_r c_g c_y c_c c_d c_b c0 rule
     accel_limit=$(accel_temp_limit)
     # 부하 중인 가속기의 PCIe 주소 (링크 세대·폭을 부하 중에 다시 읽는다. 유휴 때는 절전으로 낮게 보일 수 있음)
     local link_addr link_vendor
@@ -139,9 +142,7 @@ burn_dashboard_loop() {
     if burn_dashboard_wanted; then tty=1; fi
     # BMC 센서는 온도 감시가 5초마다 받는 파일을 그대로 쓴다 (BMC 추가 조회 없음)
     hw_panel_start "$work/hwmon" "$work/dimm-ipmi-load.txt"
-    exec 3>/dev/null
-    if (( tty )); then exec 3>/dev/tty; printf '\e[?25l\e[?7l' >&3; fi
-    trap 'hw_panel_stop; if (( tty )); then printf "\e[?25h\e[?7h" >&3; fi; exit 0' TERM INT
+    dash_open hw_panel_stop
     while :; do
         el=$(( SECONDS - start ))
         rem=$(( burn_seconds - el ))
@@ -204,7 +205,7 @@ burn_dashboard_loop() {
         sleep 2
     done
     hw_panel_stop
-    if (( tty )); then printf '\e[?25h\e[?7h' >&3; fi
+    dash_close
 }
 
 # 단독 HW 모니터: run-inspection.sh monitor [-n 초] [--once]
@@ -213,8 +214,7 @@ hw_monitor() {
     local interval=2 once=0 tty=0 prev=0 line host vendors= accel_limit state_dir
     local -a frame=() pcie_addrs=()
     local -A amax=()
-    local c_r=$'\e[31m' c_g=$'\e[32m' c_y=$'\e[33m' c_c=$'\e[36m' c_d=$'\e[2m' c_b=$'\e[1m' c0=$'\e[0m'
-    local rule='────────────────────────────────────────────────────────────────────────────────────────────'
+    local c_r c_g c_y c_c c_d c_b c0 rule
     local hwp_cpu_note= hwp_mem_note= hwp_disk_note=
     while (( $# )); do
         case "$1" in
@@ -241,11 +241,9 @@ hw_monitor() {
     host=$(hostname)
     state_dir=$(mktemp -d "${TMPDIR:-/tmp}/dg-monitor.XXXXXX") || return
     if (( ! once )) && burn_dashboard_wanted; then tty=1; fi
-    if (( ! tty )); then c_r= c_g= c_y= c_c= c_d= c_b= c0= hwp_c_r= hwp_c_g= hwp_c_y= hwp_c_d= hwp_c_b= hwp_c0=; fi
     hw_panel_start "$state_dir"
-    exec 3>/dev/null
-    if (( tty )); then exec 3>/dev/tty; printf '\e[?25l\e[?7l' >&3; fi
-    trap 'hw_panel_stop; rm -rf -- "$state_dir"; if (( tty )); then printf "\e[?25h\e[?7h\n" >&3; fi; exit 0' TERM INT
+    dash_open 'hw_panel_stop; rm -rf -- "$state_dir"'
+    if (( ! tty )); then c_r= c_g= c_y= c_c= c_d= c_b= c0= hwp_c_r= hwp_c_g= hwp_c_y= hwp_c_d= hwp_c_b= hwp_c0=; fi
     # 사용률·전력·IO는 두 번 읽은 차이로 계산하므로 첫 화면 전에 한 번 읽어 둔다
     frame=(); hw_panel_lines >/dev/null 2>&1; sleep 1
     while :; do
@@ -271,5 +269,5 @@ hw_monitor() {
     done
     hw_panel_stop
     rm -rf -- "$state_dir"
-    if (( tty )); then printf '\e[?25h\e[?7h' >&3; fi
+    dash_close
 }
