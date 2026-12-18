@@ -90,11 +90,8 @@ run_host_setup() {
 }
 
 prepare_host_setup() {
-    local origin state_dir state setup_lock fingerprint rc=0 install_gadgetini=1
-    if [[ $mode == step ]]; then
-        install_gadgetini=0
-        if [[ ${serial^^} == DG[5-9]* ]]; then install_gadgetini=1; fi
-    fi
+    local origin state_dir state setup_lock fingerprint rc=0 install_gadgetini=0
+    if gadgetini_install_target "$serial"; then install_gadgetini=1; fi
     if [[ $setup_script != "$script_dir/setup/setup-inspection.sh" ]] || ! origin=$(package_origin_dir); then
         run_host_setup "$@"
         return
@@ -188,14 +185,15 @@ install_workflow() {
     finish_package_tracking || :
     installed=1
     save_options
-    if [[ $mode == step ]] && has_accelerator tenstorrent; then
+    if has_accelerator tenstorrent; then
         update_manifest '.tt_firmware_prepare = {status:"pending",target:"19.6.0",log:"raw/setup-tt-firmware.log"}'
     fi
     if (( ! setup_needs_reboot )); then
         update_manifest '.setup_boot_id = null'
         write_result 00_prepare collected '설치 완료 · 재부팅 필요 없음' raw/setup.log
         printf '설치 완료 · 재부팅 필요 없음\n' >&2
-        return 0
+        finish_tt_firmware_prepare
+        return
     fi
     update_manifest --arg boot "$(boot_id)" '.setup_boot_id = $boot'
     write_result 00_prepare reboot_required '설치 완료 · 서버를 재부팅한 뒤 같은 검수 명령을 다시 실행하세요.' raw/setup.log

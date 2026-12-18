@@ -48,7 +48,7 @@ The [Furiosa installer](../setup/install-furiosa.sh) configures the driver. The 
 The [Tenstorrent installer](../setup/install-tenstorrent.sh) installs TT-KMD and TT-SMI from the vendor APT repository. If the APT build of TT-SMI fails at runtime, the installer uses the same version of the official Python distribution in `/opt/manycore/tt-smi/` and links it from `/usr/local/bin/tt-smi`.
 
 - For a `tt_umd` import error, check `command -v tt-smi`, `tt-smi --version`, and `tt-smi -ls`. A missing `Description` field was observed in the Ubuntu 24.04 `python3-pyluwen` 0.8.2 package. Check that warning separately from runtime imports.
-- A new software `step prepare` checks the running and SPI firmware versions. If both are at least 19.6.0, it skips the upgrade. It verifies the single local board and the official bundle before upgrading an older version to 19.6.0. If driver installation needs a reboot, the pending firmware check runs on subsequent `step prepare`, `step tests`, or `resume`. A firmware preparation failure stops the workflow before load testing. Details are in `raw/setup-tt-firmware.log`.
+- A new software installation, through either `step prepare` or `start`, checks the running and SPI firmware versions. If both are at least 19.6.0, it skips the upgrade. It verifies the single local board and the official bundle before upgrading an older version to 19.6.0. If driver installation needs a reboot, the pending firmware check runs on subsequent `step prepare`, `step tests`, or the `start` rerun that resumes after the reboot. A firmware preparation failure stops the workflow before load testing. Details are in `raw/setup-tt-firmware.log`.
 - Software burn-in uses TT-Burnin for all Tenstorrent chips. The summary is in `25_burnin.log`, the original is in `raw/25_tt_burnin.log`, and sampled chip temperatures are in `burnin-tt/temperatures.tsv`. If an already prepared environment needs the burner, run `sudo bash setup/install-tt-burnin.sh`.
 - If TT-Burnin reports `Failed to set power state`, check the firmware. TT-Burnin 0.4.5 requires firmware 18.12 or later for this operation.
 
@@ -63,7 +63,7 @@ sudo bash setup/update-tt-firmware.sh --apply --version 19.6.0
 
 - Docker is opt-in through `--install-docker`. On NVIDIA hosts this also configures NVIDIA Container Toolkit for Docker. The container CUDA version comes from the image tag and must be supported by the host NVIDIA driver. The standalone [Docker installer](../setup/install-docker.sh) can be run when Docker is needed separately.
 - The setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Supply a controller-specific vendor package when required.
-- In a new software `step prepare`, Gadgetini installation is limited to serial numbers beginning with `DG5` through `DG9`. Its installer clones the current source. When the USB link is available, setup checks the error-priority journal for its two services during startup and records the result. Without the link, setup reports that Gadgetini is waiting for it.
+- In a new software installation, through either `step prepare` or `start`, Gadgetini installation is limited to serial numbers beginning with `DG5` through `DG9`. Its installer clones the current source. When the USB link is available, setup checks the error-priority journal for its two services during startup and records the result. Without the link, setup reports that Gadgetini is waiting for it.
 
 ```bash
 sudo bash setup/install-docker.sh
