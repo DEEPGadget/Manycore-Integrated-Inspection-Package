@@ -54,6 +54,9 @@ accel_furiosa_rngd_burn_finish() { rngd_burn_finish "$@"; }
 
 accel_furiosa_rngd_temp_tool() { printf 'furiosa-smi\n'; }
 
+# 드라이버가 커널 hwmon(rngd0, rngd1 …)으로 칩별 온도(PE·메모리·PEAK)를 낸다. 유휴 온도는 hwmon 쪽을 쓴다.
+accel_furiosa_rngd_hwmon_name() { printf 'rngd\n'; }
+
 # 대시보드 행: 칩<TAB>PCI<TAB>°C<TAB>한계<TAB>전력<TAB>사용률<TAB>성능<TAB>상태
 # 온도·전력(·전력 한계)은 furiosa-smi info --format full, 사용률은 furiosa-smi status에서 읽는다.
 # 열 위치는 버전마다 다를 수 있어 헤더 이름(Device, Temp., Power, PCI-BDF, Utilization)으로 찾는다.
