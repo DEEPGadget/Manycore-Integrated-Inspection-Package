@@ -467,6 +467,10 @@ run_burnin() {
     active=()
 
     if (( burn_rc || cpu_rc || mem_rc || disk_rc )); then status=error; fi
+    if [[ -n ${accel_skip_notes:-} ]]; then
+        extra+=$'\n'"$accel_skip_notes"
+        printf '%s\n' "$accel_skip_notes" >&2
+    fi
     if [[ -n $mem_pid ]]; then
         memory_status=collected
         if (( mem_rc || thermal_abort )); then memory_status=error; fi
@@ -746,7 +750,7 @@ publish_burnin_temperatures() (
 )
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors=
+    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
     local -a mem=()
     if (( ! nvme_burn )); then
         if [[ $burning == full ]]; then
@@ -760,18 +764,29 @@ run_stress_tests() {
     else
         write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
     fi
-    if (( burn_gpu )) && has_accelerator nvidia; then nvidia=1; fi
+    # 감지된 가속기는 벤더와 관계없이 모두 같은 버닝에 넣는다 (예: NVIDIA + RNGD 혼합 장비).
+    # 한 벤더를 돌릴 수 없으면 그 벤더만 빼고, 사유는 25_burnin에 남긴다.
     if (( burn_gpu )); then
-        local vendor
+        local vendor note
         for vendor in $(accel_present); do
-            [[ $vendor != nvidia ]] || continue
+            if [[ $vendor == nvidia ]]; then
+                if [[ -n $gpu_burn_skip_reason ]]; then
+                    accel_skip_notes+="${accel_skip_notes:+$'\n'}$gpu_burn_skip_reason"
+                else
+                    nvidia=1
+                fi
+                continue
+            fi
             # 버닝 도구는 prepare 단계에서 준비한다. collect처럼 설치하지 않는 모드에서 도구가 없으면 그 장치만 생략.
             if ! accel_call "$vendor" burn_tool_ready; then
-                printf '%s 버닝 도구가 없어 이 장치의 버닝을 생략합니다.\n' "$(accel_call "$vendor" label)" >&2
+                note="$(accel_call "$vendor" label) 버닝 도구가 없어 이 장치의 버닝을 생략했습니다."
+                printf '%s\n' "$note" >&2
+                accel_skip_notes+="${accel_skip_notes:+$'\n'}$note"
                 continue
             fi
             npu_vendors+="$vendor "
         done
+        printf '버닝 대상 가속기 · %s\n' "$( { (( nvidia )) && printf 'NVIDIA '; for vendor in $npu_vendors; do printf '%s ' "$(accel_call "$vendor" label)"; done; } )" >&2
     fi
     trap cancel_burn INT
     if (( nvidia || burn_cpu || nvme_burn )) || [[ -n ${npu_vendors// /} ]]; then
@@ -780,7 +795,7 @@ run_stress_tests() {
         clean_scratch
     fi
     if (( ! primary_burn )); then
-        write_result 25_burnin not_collected "${gpu_burn_skip_reason:-실행 가능한 부하 대상 없음} · $burning"
+        write_result 25_burnin not_collected "${accel_skip_notes:-실행 가능한 부하 대상 없음} · $burning"
     fi
     trap stop_run INT
     if (( burn_cancelled )); then
