@@ -224,11 +224,14 @@ hw_panel_lines() {
     (( have_w )) && watts=$(( sum_w / 1000 ))
     hwp_cpu_temp=$(hwp_cpu_temp_now)
     [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp > hwp_cpu_max )) && hwp_cpu_max=$hwp_cpu_temp
+    # 번인 중(hwp_show_limits=1)에는 설정한 종료 온도를 함께 보여 주고, 색도 그 한계 기준으로 바꾼다
+    local cpu_limit=${cpu_temp_limit:-105} limit_text=
     col=$hwp_c_g
-    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= 85 )) && col=$hwp_c_y
-    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= 95 )) && col=$hwp_c_r
-    printf -v line ' %sCPU%s   util %3s%%   temp %s%3s°C%s (max %s)   pkg %4s W' "$hwp_c_b" "$hwp_c0" "$util" \
-        "$col" "${hwp_cpu_temp:--}" "$hwp_c0" "${hwp_cpu_max/#-1/-}" "$watts"
+    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= cpu_limit - 20 )) && col=$hwp_c_y
+    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= cpu_limit - 10 )) && col=$hwp_c_r
+    (( ${hwp_show_limits:-0} )) && limit_text="  종료 ${cpu_limit}°C"
+    printf -v line ' %sCPU%s   util %3s%%   temp %s%3s°C%s (max %s)%s   pkg %4s W' "$hwp_c_b" "$hwp_c0" "$util" \
+        "$col" "${hwp_cpu_temp:--}" "$hwp_c0" "${hwp_cpu_max/#-1/-}" "$limit_text" "$watts"
     [[ -n ${hwp_cpu_note:-} ]] && line+="   · ${hwp_cpu_note}"
     frame+=("$line")
 
@@ -246,7 +249,10 @@ hw_panel_lines() {
     fi
     [[ -n ${hwp_mem_note:-} ]] && line+="   · ${hwp_mem_note}"
     frame+=("$line")
-    hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) || :
+    if hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) &&
+        (( ${hwp_show_limits:-0} )); then
+        frame[-1]+="    종료 ${dimm_temp_limit:-70}°C"
+    fi
 
     frame+=('')
     # 디스크: /proc/diskstats 차이로 MB/s·IOPS·busy, 온도·임계값은 sysfs hwmon(nvme, drivetemp)

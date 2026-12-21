@@ -145,6 +145,7 @@ burn_dashboard_loop() {
     fi
     if burn_dashboard_wanted; then tty=1; fi
     # BMC 센서는 온도 감시가 5초마다 받는 파일을 그대로 쓴다 (BMC 추가 조회 없음)
+    local hwp_show_limits=1
     hw_panel_start "$work/hwmon" "$work/dimm-ipmi-load.txt"
     dash_open hw_panel_stop
     while :; do
@@ -156,7 +157,7 @@ burn_dashboard_loop() {
         frame=()
         frame+=("$rule")
         frame+=(" ${c_c}DEEPGadget ${title}${c0} · ${c_b}${host}${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
-        frame+=(" $(dash_bar "$pct" 46) ${pct}%   ${c_d}중단 온도 · 가속기 ${accel_limit}°C · CPU ${cpu_temp_limit:-105}°C · DIMM ${dimm_temp_limit:-70}°C${c0}")
+        frame+=(" $(dash_bar "$pct" 46) ${pct}%   종료 온도 · 가속기 ${accel_limit}°C · CPU ${cpu_temp_limit:-105}°C · DIMM ${dimm_temp_limit:-70}°C")
         frame+=("$rule")
         if [[ -n $vendors ]]; then
             dash_accel_lines "$work" "$vendors" "$accel_limit"
