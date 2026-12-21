@@ -3,6 +3,7 @@
 /result/
 /results/
 /build/
+/.tmp/
 /functest_*/
 /.functest-export.*/
 
