@@ -141,8 +141,9 @@ hwp_bmc_rows() {
 # 한 줄에 per개씩, 최대 max개 "이름 값" 격자. stdin: 이름<TAB>값<TAB>상태
 hwp_grid() {
     local label=$1 per=$2 max=$3 unit=${4:-}
-    local name val stat col item gline= count=0 bad=0 pad
-    printf -v pad '%*s' $(( ${#label} + 2 )) ''
+    local name val stat col item gline= count=0 bad=0 pad i nw=0 vw=0 lw
+    local -a names=() vals=() cols=() stats=()
+    # 칸 너비를 맞추려고 먼저 모두 읽는다 (이름 너비·값 너비는 이 묶음에서 가장 긴 것)
     while IFS=$'\t' read -r name val stat; do
         [[ -n $name ]] || continue
         case "$stat" in
@@ -153,20 +154,30 @@ hwp_grid() {
         esac
         count=$((count+1))
         (( count > max )) && continue
-        printf -v item '%s %s%s%s%s' "$name" "$col" "$val" "$unit" "$hwp_c0"
-        [[ $stat == ok || -z $stat || $stat == na || $stat == ns ]] || item+="${col}[${stat}]${hwp_c0}"
-        if (( count > 1 && (count - 1) % per == 0 )); then frame+=("$gline"); gline=; fi
+        name=${name:0:18}
+        [[ $stat == ok || -z $stat || $stat == na || $stat == ns ]] || val+="[$stat]"
+        val+=$unit
+        names+=("$name"); vals+=("$val"); cols+=("$col")
+        (( ${#name} > nw )) && nw=${#name}
+        (( ${#val} > vw )) && vw=${#val}
+    done
+    (( count )) || return 1
+    lw=6
+    (( ${#label} > lw )) && lw=${#label}
+    printf -v pad ' %*s' "$lw" ''
+    for (( i=0; i<${#names[@]}; i++ )); do
+        printf -v item '%-*s %s%*s%s' "$nw" "${names[i]}" "${cols[i]}" "$vw" "${vals[i]}" "$hwp_c0"
+        if (( i && i % per == 0 )); then frame+=("$gline"); gline=; fi
         if [[ -z $gline ]]; then
-            if (( count > 1 )); then gline=$pad; else gline=" ${hwp_c_b}${label}${hwp_c0} "; fi
+            if (( i )); then gline="$pad  "; else printf -v gline ' %s%-*s%s  ' "$hwp_c_b" "$lw" "$label" "$hwp_c0"; fi
         else
-            gline+='  ·  '
+            gline+='    '
         fi
         gline+=$item
     done
-    (( count )) || return 1
-    (( count > max )) && gline+="  ${hwp_c_d}외 $((count-max))개${hwp_c0}"
+    (( count > max )) && gline+="    ${hwp_c_d}외 $((count-max))개${hwp_c0}"
     frame+=("$gline")
-    if (( bad )); then frame+=("$pad${hwp_c_y}임계값 벗어난 센서 있음 · ${hwp_ipmi_hint:-ipmitool sensor} 확인${hwp_c0}"); fi
+    if (( bad )); then frame+=("$pad  ${hwp_c_y}임계값 벗어난 센서 있음 · ${hwp_ipmi_hint:-ipmitool sensor} 확인${hwp_c0}"); fi
     return 0
 }
 
@@ -237,6 +248,7 @@ hw_panel_lines() {
     frame+=("$line")
     hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) || :
 
+    frame+=('')
     # 디스크: /proc/diskstats 차이로 MB/s·IOPS·busy, 온도·임계값은 sysfs hwmon(nvme, drivetemp)
     local hdr dev ctrl model temp warn crit maj min rd rs wr ws ticks rest2 drows=0 nv=
     local -a rec
@@ -304,11 +316,13 @@ hw_panel_lines() {
         done < "$hwp_dir/nvme-smart.tsv"
     fi
 
-    # BMC: 전압 전체, 온도(DIMM 제외), 팬
+    # BMC: 전압 전체, 온도(DIMM 제외), 팬. 묶음마다 빈 줄로 띄우고 칸을 맞춘다.
+    frame+=('')
     if [[ -s ${hwp_ipmi:-} ]]; then
-        hwp_grid 'BMC V' 5 20 < <(hwp_bmc_rows "$hwp_ipmi" '^volts?$') || :
-        hwp_grid 'BMC T' 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') || :
-        hwp_grid 'FAN  ' 6 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
+        hwp_grid 'BMC V' 4 20 < <(hwp_bmc_rows "$hwp_ipmi" '^volts?$') && frame+=('')
+        hwp_grid 'BMC T' 4 16 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') && frame+=('')
+        hwp_grid 'FAN' 4 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
+        [[ -n ${frame[-1]} ]] || unset 'frame[-1]'
     else
         frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (ipmitool·BMC 장치 확인)${hwp_c0}")
     fi
