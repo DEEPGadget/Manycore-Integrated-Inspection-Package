@@ -17,7 +17,7 @@ save_options() {
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
-        --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
+        --gpu-temp-limit "accel=$gpu_temp_limit,cpu=${cpu_temp_limit:-105},dimm=${dimm_temp_limit:-70}" --idle-seconds "$idle_seconds" \
         --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" --release-type "$release_type" \
         "${flags[@]}" > "$run_dir/.resume.json"
     chmod 600 -- "$run_dir/.resume.json"

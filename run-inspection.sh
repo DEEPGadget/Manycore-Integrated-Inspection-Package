@@ -57,7 +57,9 @@ usage() {
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
                           gpu-only: GPU 또는 Tenstorrent, cpu-only: CPU·RAM, off: 버닝 생략
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
-  --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
+  --gpu-temp-limit LIST   버닝 중단 온도 (°C). 숫자 하나는 가속기 한계 (1~75, 기본 75)
+                          쉼표로 CPU·DIMM 한계도 지정: accel=75,cpu=95,dimm=70
+                          cpu 1~105 (기본 105), dimm 1~85 (기본 70)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
@@ -82,7 +84,7 @@ setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
-gpu_temp_limit=75
+gpu_temp_limit=75 cpu_temp_limit=105 dimm_temp_limit=70
 idle_seconds=60
 burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
 if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
@@ -381,6 +383,27 @@ resolve_burn_profile() {
     esac
 }
 
+# --gpu-temp-limit 값: 숫자 하나(가속기) 또는 accel|gpu=N,cpu=N,dimm=N 목록.
+# 빠진 항목은 지금 값(처음에는 기본값, 이어서 실행하면 저장된 값)을 그대로 둔다.
+parse_temp_limits() {
+    local spec=$1 item key value accel=75 cpu=${cpu_temp_limit:-105} dimm=${dimm_temp_limit:-70}
+    local -a items
+    [[ -n $spec ]] || return 1
+    IFS=, read -ra items <<< "$spec"
+    for item in "${items[@]}"; do
+        item=${item// /}
+        if [[ $item == *=* ]]; then key=${item%%=*}; value=${item#*=}; else key=accel; value=$item; fi
+        [[ $value =~ ^[1-9][0-9]{0,2}$ ]] || return 1
+        case "${key,,}" in
+            accel|gpu) (( value <= 75 )) || return 1; accel=$value ;;
+            cpu) (( value <= 105 )) || return 1; cpu=$value ;;
+            dimm|ram|dram) (( value <= 85 )) || return 1; dimm=$value ;;
+            *) return 1 ;;
+        esac
+    done
+    gpu_temp_limit=$accel cpu_temp_limit=$cpu dimm_temp_limit=$dimm
+}
+
 validate_inspection_options() {
     local number
     burning=${burning,,}
@@ -417,8 +440,7 @@ validate_inspection_options() {
         die '--memory-mib에는 양수를 지정하세요.'
     [[ $burn_gpus == all || $burn_gpus =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]] ||
         die '--gpus에는 all 또는 쉼표로 구분한 GPU 번호를 지정하세요. 예: --gpus 0,2'
-    [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 75 )) ||
-        die '--gpu-temp-limit은 1~75 사이의 정수로 지정하세요.'
+    parse_temp_limits "$gpu_temp_limit" || die '--gpu-temp-limit 형식: 75 또는 accel=75,cpu=95,dimm=70 (accel 1~75, cpu 1~105, dimm 1~85)'
     if [[ $idle_seconds != 0 ]]; then
         [[ $idle_seconds =~ ^[1-9][0-9]{1,2}$ ]] && (( idle_seconds >= 60 && idle_seconds <= 600 )) ||
             die '--idle-seconds는 60~600 사이의 정수로 지정하세요.'
