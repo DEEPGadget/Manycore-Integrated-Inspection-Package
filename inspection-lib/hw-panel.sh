@@ -20,11 +20,11 @@ hw_panel_start() {
     hwp_bg=() hwp_cpu_prev= hwp_cpu_max=-1 hwp_t_prev= hwp_cpu_temp= hwp_nvme_text=
     declare -gA hwp_rapl_prev=() hwp_disk_prev=() hwp_temp_max=() hwp_smart_base=()
     mkdir -p -- "$hwp_dir" 2>/dev/null || :
-    if [[ -z $hwp_ipmi ]] && command -v ipmitool >/dev/null && (( EUID == 0 )); then
+    if [[ -z $hwp_ipmi ]] && command -v ipmitool >/dev/null; then
         hwp_ipmi=$hwp_dir/ipmi-sensor.txt
         (
             while kill -0 "$parent" 2>/dev/null; do
-                if LC_ALL=C timeout -k 2 15 ipmitool sensor </dev/null > "$hwp_ipmi.tmp" 2>/dev/null; then
+                if ipmi_sensor_read 30 > "$hwp_ipmi.tmp" 2>/dev/null; then
                     mv -f -- "$hwp_ipmi.tmp" "$hwp_ipmi"
                 fi
                 sleep 5
@@ -310,6 +310,6 @@ hw_panel_lines() {
         hwp_grid 'BMC T' 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') || :
         hwp_grid 'FAN  ' 6 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
     else
-        frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (root·ipmitool 필요)${hwp_c0}")
+        frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (ipmitool·BMC 장치 확인)${hwp_c0}")
     fi
 }

@@ -166,6 +166,7 @@ done
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$script_dir/results.sh"
 source "$script_dir/dimm-temperatures.sh"
+source "$script_dir/hw-panel.sh"
 source "$script_dir/thermal-guard.sh"
 source "$script_dir/accelerators.sh"
 

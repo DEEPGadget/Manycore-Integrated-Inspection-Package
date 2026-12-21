@@ -1,10 +1,31 @@
 # Capture DIMM readings published by the BMC over IPMI.
+# BMC 센서 읽기 (ipmitool sensor). ipmi_sensor_read [timeout 초]
+# - root: /dev/ipmi* 장치가 없으면 커널 모듈(ipmi_devintf, ipmi_si)을 한 번 올려 본다.
+# - root가 아니면 sudo -n(암호 묻지 않음)으로 먼저 시도하고, 안 되면 sudo 없이 실행한다.
+ipmi_sensor_read() {
+    local seconds=${1:-30}
+    command -v ipmitool >/dev/null || return 127
+    if (( EUID == 0 )); then
+        if ! compgen -G '/dev/ipmi*' >/dev/null && [[ -z ${ipmi_modprobe_tried:-} ]]; then
+            ipmi_modprobe_tried=1
+            modprobe ipmi_devintf 2>/dev/null || :
+            modprobe ipmi_si 2>/dev/null || :
+        fi
+        LC_ALL=C timeout -k 2 "$seconds" ipmitool sensor </dev/null
+        return
+    fi
+    if command -v sudo >/dev/null && LC_ALL=C timeout -k 2 "$seconds" sudo -n ipmitool sensor </dev/null 2>/dev/null; then
+        return 0
+    fi
+    LC_ALL=C timeout -k 2 "$seconds" ipmitool sensor </dev/null
+}
+
 dimm_snapshot() {
     local work=$1 phase=$2 stamp source
     stamp=$(timestamp)
     source="$work/dimm-ipmi-$phase.txt"
     # 다른 곳(번인 화면)이 같은 파일을 읽으므로 다 받은 뒤 한 번에 바꾼다
-    if ! LC_ALL=C timeout -k 2 10 ipmitool sensor </dev/null > "$source.tmp" 2>> "$work/dimm-ipmi.stderr"; then
+    if ! ipmi_sensor_read 30 > "$source.tmp" 2>> "$work/dimm-ipmi.stderr"; then
         rm -f -- "$source.tmp"
         printf '%s: ipmitool sensor 조회 실패\n' "$stamp" >> "$work/dimm-ipmi.stderr"
         return 1

@@ -224,7 +224,7 @@ hw_monitor() {
             -h|--help)
                 printf '%s\n' '사용 형식: [sudo] bash run-inspection.sh monitor [-n 초] [--once]' \
                     '  -n 초     갱신 간격 (기본 2초)' '  --once    한 번만 출력하고 종료 (색 없음, 파이프·로그용)' \
-                    '  root로 실행하면 BMC 센서(ipmitool), CPU 전력(RAPL), NVMe 스로틀 카운터(nvme smart-log)까지 표시합니다.'
+                    '  BMC 센서(ipmitool)는 root가 아니면 sudo -n으로 시도하고, 안 되면 sudo 없이 읽습니다.' '  CPU 전력(RAPL), NVMe 스로틀 카운터(nvme smart-log)는 root로 실행할 때 표시합니다.'
                 return 0 ;;
             *) printf '알 수 없는 옵션: %s\n' "$1" >&2; return 2 ;;
         esac
