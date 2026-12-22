@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 공용 HW 패널: 번인 대시보드와 monitor 모드가 같은 시스템 상태 줄을 그린다 (dg-hwmon.py 항목 기준).
-# - CPU 사용률·온도·패키지 전력(RAPL), RAM·스왑, BMC DIMM 온도
+# - CPU 사용률·온도·패키지 전력(RAPL), 클럭·쓰로틀링, RAM·스왑, BMC DIMM 온도
 # - 디스크별 온도·장치 임계값(WCTEMP/CCTEMP)·읽기/쓰기 MB/s·IOPS·busy%, NVMe 스로틀 카운터(smart-log)
 # - BMC 전압·온도·팬 (ok/nc/cr 상태 색)
 # hw_panel_lines는 호출한 쪽의 frame 배열에 줄을 덧붙인다. 상태는 hwp_* 전역 변수에 둔다.
@@ -17,8 +17,11 @@ hwp_now_us() { local t=${EPOCHREALTIME//[!0-9]/}; printf '%s' "${t:-$(( SECONDS 
 hw_panel_start() {
     local parent=$BASHPID
     hwp_dir=$1 hwp_ipmi=${2:-} hwp_ipmi_hint=${2:-ipmitool sensor}
-    hwp_bg=() hwp_cpu_prev= hwp_cpu_max=-1 hwp_t_prev= hwp_cpu_temp= hwp_nvme_text=
+    hwp_bg=() hwp_cpu_prev= hwp_cpu_max=-1 hwp_t_prev= hwp_cpu_temp= hwp_nvme_text= hwp_cpu_clock=
     declare -gA hwp_rapl_prev=() hwp_disk_prev=() hwp_temp_max=() hwp_smart_base=()
+    hwp_cpu_base=$(cpu_base_mhz) || hwp_cpu_base=
+    # 번인 중에는 부하 시작 전에 받아 둔 카운터(hwp_throttle_base)와 비교하고, 없으면 지금 값이 기준이다
+    hwp_throttle_ref=${hwp_throttle_base:-$(cpu_throttle_counts)} || hwp_throttle_ref=
     mkdir -p -- "$hwp_dir" 2>/dev/null || :
     if [[ -z $hwp_ipmi ]] && command -v ipmitool >/dev/null; then
         hwp_ipmi=$hwp_dir/ipmi-sensor.txt
@@ -104,6 +107,102 @@ cpu_sensor_temps() {
             sub(/^[[:space:]]*\+?/, "", value)
             if (match(value, /^[0-9]+(\.[0-9]+)?/)) print $1 "\t" substr(value,RSTART,RLENGTH)
         }'
+}
+
+# CPU 클럭: "평균 최저 최고" MHz (스레드별). x86 커널은 /proc/cpuinfo에 실제 동작 클럭(APERF/MPERF)을 보여 준다.
+cpu_clock_mhz() {
+    {
+        awk -F: '/^cpu MHz/ {print $2+0}' "$hwp_proc/cpuinfo" 2>/dev/null | grep . ||
+            cat "$hwp_sys"/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq 2>/dev/null | awk '{print $1/1000}'
+    } | awk '$1>0 {if (!n || $1<min) min=$1; if ($1>max) max=$1; sum+=$1; n++}
+        END {if (!n) exit 1; printf "%d %d %d", sum/n+0.5, min+0.5, max+0.5}'
+}
+
+# CPU 기준(base) 클럭 MHz: intel_pstate → ACPI CPPC → acpi-cpufreq의 부스트 제외 최고 단계 → 모델명의 "@ 2.80GHz"
+cpu_base_mhz() {
+    local cpu=$hwp_sys/devices/system/cpu
+    awk '$1>0 {sum+=$1/1000; n++} END {if (!n) exit 1; printf "%d", sum/n+0.5}' \
+        <(cat "$cpu"/cpu[0-9]*/cpufreq/base_frequency 2>/dev/null) && return
+    awk '$1>0 {sum+=$1; n++} END {if (!n) exit 1; printf "%d", sum/n+0.5}' \
+        <(cat "$cpu"/cpu[0-9]*/acpi_cppc/nominal_freq 2>/dev/null) && return
+    awk '{for (i=1; i<=NF; i++) if ($i>max) max=$i} END {if (!max) exit 1; printf "%d", max/1000}' \
+        <(cat "$cpu"/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null) && return
+    awk '/^model name/ && match($0, /@ *[0-9.]+GHz/) {
+            v=substr($0, RSTART+1, RLENGTH-4); printf "%d", v*1000+0.5; found=1; exit
+        } END {exit !found}' "$hwp_proc/cpuinfo" 2>/dev/null
+}
+
+# CPU 열 쓰로틀링 누적 카운터(부팅 후): "패키지횟수 코어횟수 패키지누적ms".
+# Intel만 있다(thermal_throttle). AMD처럼 카운터가 없으면 아무것도 출력하지 않고 1을 돌려준다.
+# 같은 패키지·코어의 스레드는 같은 사건을 각자 세므로 가장 큰 값만 더한다.
+cpu_throttle_counts() {
+    local -a dirs=("$hwp_sys"/devices/system/cpu/cpu[0-9]*/thermal_throttle)
+    [[ -d ${dirs[0]} ]] || return 1
+    awk '
+        function rd(file, value) {value=""; if ((getline value < file) < 0) value=""; close(file); return value+0}
+        BEGIN {
+            for (i=1; i<ARGC; i++) {
+                dir=ARGV[i]; cpu=dir; sub(/\/thermal_throttle$/, "", cpu)
+                pkg=rd(cpu "/topology/physical_package_id"); core=pkg ":" rd(cpu "/topology/core_id")
+                v=rd(dir "/package_throttle_count"); if (v>p[pkg]) p[pkg]=v
+                v=rd(dir "/package_throttle_total_time_ms"); if (v>t[pkg]) t[pkg]=v
+                v=rd(dir "/core_throttle_count"); if (v>c[core]) c[core]=v
+            }
+            for (k in p) ps+=p[k]
+            for (k in c) cs+=c[k]
+            for (k in t) ts+=t[k]
+            printf "%d %d %d", ps, cs, ts
+        }' "${dirs[@]}"
+}
+
+# 열 카운터 증가분 문구. 늘지 않았으면 1, 비교할 값이 없으면 2. cpu_throttle_delta "<이전>" "<지금>"
+cpu_throttle_delta() {
+    local -a a b
+    read -r -a a <<< "$1"; read -r -a b <<< "$2"
+    (( ${#a[@]} == 3 && ${#b[@]} == 3 )) || return 2
+    (( b[0] > a[0] || b[1] > a[1] )) || return 1
+    printf '패키지 +%d회 · 코어 +%d회' $(( b[0] - a[0] )) $(( b[1] - a[1] ))
+    (( b[2] <= a[2] )) || awk -v ms=$(( b[2] - a[2] )) 'BEGIN {printf " · 누적 %.1f초", ms/1000}'
+}
+
+# 부하 중(사용률 80% 이상) 평균 클럭이 기준 클럭보다 낮은지. 오차 2%는 봐준다. 판단할 수 없으면 2.
+# cpu_clock_below_base <사용률> <평균 MHz> <기준 MHz>
+cpu_clock_below_base() {
+    [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] && (( $1 >= 80 )) || return 2
+    (( $2 * 100 < $3 * 98 ))
+}
+
+# 번인 결과(25_burnin)에 넣을 클럭·쓰로틀링 요약. 합격 여부는 정하지 않고 측정값만 적는다.
+# <work>의 cpu-clock.csv(대시보드 기록)와 cpu-throttle-idle.txt(부하 전)·cpu-throttle-load.txt(부하 후)를 읽는다.
+cpu_clock_summary() {
+    local work=$1 base= avg= low= pct= before= after= detail rc=0
+    printf 'CPU 클럭 (부하 중)\n'
+    # 기준보다 낮은지는 cpu_clock_below_base와 같은 조건(사용률 80% 이상, 오차 2%)
+    [[ ! -r $work/cpu-clock.csv ]] || read -r base avg low pct < <(awk -F, '
+        FNR>1 && $2 ~ /^[0-9]+$/ && $2>=80 && $3 ~ /^[0-9]+$/ {
+            n++; sum+=$3; if (n==1 || $3+0<low) low=$3+0
+            if ($6 ~ /^[0-9]+$/) {base=$6; if ($3*100 < $6*98) below++}
+        }
+        END {if (n) printf "%s %d %d %.1f\n", (base=="" ? "-" : base), sum/n+0.5, low, 100*below/n}' "$work/cpu-clock.csv") || :
+    if [[ -n $avg ]]; then
+        printf '평균 %s MHz · 최저 %s MHz · 기준 %s\n' "$avg" "$low" "$([[ $base == - ]] && printf '확인 불가' || printf '%s MHz' "$base")"
+        [[ $base == - ]] || printf '기준 클럭 미만 구간: %s%%\n' "$pct"
+        printf '시계열: burnin/cpu-clock.csv\n'
+    else
+        printf '확인 불가 · 사용률 80%% 이상인 측정값 없음\n'
+    fi
+    [[ ! -r $work/cpu-throttle-idle.txt ]] || before=$(<"$work/cpu-throttle-idle.txt")
+    [[ ! -r $work/cpu-throttle-load.txt ]] || after=$(<"$work/cpu-throttle-load.txt")
+    detail=$(cpu_throttle_delta "$before" "$after") || rc=$?
+    case "$rc" in
+        0) printf 'CPU 열 쓰로틀링: 발생 · %s\n' "$detail" ;;
+        1) printf 'CPU 열 쓰로틀링: 없음\n' ;;
+        *)
+            # 카운터가 없는 CPU(AMD)는 클럭 저하로만 짐작할 수 있다
+            if [[ -z $avg || $base == - ]]; then printf 'CPU 쓰로틀링: 확인 불가 · 열 카운터 없음\n'
+            elif [[ $pct != 0.0 ]]; then printf 'CPU 쓰로틀링: 의심 · 부하 중 기준 클럭 미만 (열 카운터 없는 CPU)\n'
+            else printf 'CPU 쓰로틀링: 클럭 저하 없음 (열 카운터 없는 CPU)\n'; fi ;;
+    esac
 }
 
 # ipmitool sensor 출력 → "이름<TAB>값<TAB>단위(소문자)<TAB>상태(소문자)", 숫자 값만. 인자 파일이 없으면 stdin.
@@ -222,7 +321,7 @@ hw_panel_lines() {
         fi
     done
     (( have_w )) && watts=$(( sum_w / 1000 ))
-    hwp_cpu_temp=$(hwp_cpu_temp_now)
+    hwp_cpu_temp=$(hwp_cpu_temp_now) || hwp_cpu_temp=
     [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp > hwp_cpu_max )) && hwp_cpu_max=$hwp_cpu_temp
     # 번인 중(hwp_show_limits=1)에는 설정한 종료 온도를 함께 보여 주고, 색도 그 한계 기준으로 바꾼다
     local cpu_limit=${cpu_temp_limit:-105} limit_text=
@@ -234,6 +333,27 @@ hw_panel_lines() {
         "$col" "${hwp_cpu_temp:--}" "$hwp_c0" "${hwp_cpu_max/#-1/-}" "$limit_text" "$watts"
     [[ -n ${hwp_cpu_note:-} ]] && line+="   · ${hwp_cpu_note}"
     frame+=("$line")
+
+    # CPU 클럭·쓰로틀링: 열 카운터가 늘면 빨강, 부하 중 기준 클럭보다 느리면 노랑
+    local clk_min=- clk_max=- thr detail rc=0 below=0
+    hwp_cpu_clock=
+    read -r hwp_cpu_clock clk_min clk_max < <(cpu_clock_mhz; echo) || :
+    detail=$(cpu_throttle_delta "$hwp_throttle_ref" "$(cpu_throttle_counts)") || rc=$?
+    cpu_clock_below_base "$util" "$hwp_cpu_clock" "$hwp_cpu_base" || below=$?
+    case "$rc" in
+        0) thr="${hwp_c_r}열 쓰로틀링 발생 · ${detail}${hwp_c0}" ;;
+        1) thr="${hwp_c_g}열 쓰로틀링 없음${hwp_c0}" ;;
+        *) thr="${hwp_c_d}열 카운터 없음${hwp_c0}" ;;
+    esac
+    (( below )) || thr+=" · ${hwp_c_y}기준 클럭 미만${hwp_c0}"
+    printf -v line '       clock %4s MHz (스레드 %s~%s · 기준 %s)   %s' "${hwp_cpu_clock:--}" "${clk_min:--}" "${clk_max:--}" \
+        "${hwp_cpu_base:--}" "$thr"
+    frame+=("$line")
+    if [[ -n ${hwp_clock_csv:-} ]]; then
+        [[ -s $hwp_clock_csv ]] || printf 'measured_at,util_pct,avg_mhz,min_mhz,max_mhz,base_mhz,temperature_c,package_w\n' > "$hwp_clock_csv"
+        printf '%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date '+%F %T')" "$util" "${hwp_cpu_clock:--}" "${clk_min:--}" "${clk_max:--}" \
+            "${hwp_cpu_base:--}" "${hwp_cpu_temp:--}" "$watts" >> "$hwp_clock_csv"
+    fi 2>/dev/null
 
     # RAM·스왑
     local mt ma swt swf

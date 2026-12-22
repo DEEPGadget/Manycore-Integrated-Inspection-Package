@@ -145,7 +145,8 @@ burn_dashboard_loop() {
     fi
     if burn_dashboard_wanted; then tty=1; fi
     # BMC 센서는 온도 감시가 5초마다 받는 파일을 그대로 쓴다 (BMC 추가 조회 없음)
-    local hwp_show_limits=1
+    local hwp_show_limits=1 hwp_clock_csv=$work/cpu-clock.csv hwp_throttle_base=
+    [[ ! -r $work/cpu-throttle-idle.txt ]] || hwp_throttle_base=$(<"$work/cpu-throttle-idle.txt")
     hw_panel_start "$work/hwmon" "$work/dimm-ipmi-load.txt"
     dash_open hw_panel_stop
     while :; do
@@ -202,8 +203,8 @@ burn_dashboard_loop() {
         dash_draw
         if (( el - last_note >= 30 )); then
             last_note=$el
-            printf -v line '[%s] 경과 %s · CPU %s°C · NVMe %s°C · 가속기 최고 %s°C' "$(date +%H:%M:%S)" "$(dash_hms "$el")" \
-                "${hwp_cpu_temp:--}" "${hwp_nvme_text:--}" "$(dash_accel_max)"
+            printf -v line '[%s] 경과 %s · CPU %s°C %s MHz · NVMe %s°C · 가속기 최고 %s°C' "$(date +%H:%M:%S)" "$(dash_hms "$el")" \
+                "${hwp_cpu_temp:--}" "${hwp_cpu_clock:--}" "${hwp_nvme_text:--}" "$(dash_accel_max)"
             if (( tty )); then printf '%s\n' "$line" >> "$work/dashboard.log"; else printf '%s\n' "$line" >&2; fi
         fi
         dash_alive $accel_pids "$cpu_pid" "$mem_pid" "$disk_pid" || break
