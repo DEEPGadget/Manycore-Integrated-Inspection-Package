@@ -17,7 +17,7 @@ save_options() {
         --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" --rngd-tool-dir "$rngd_tool_dir" \
         --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
-        --gpu-temp-limit "$gpu_temp_limit" --idle-seconds "$idle_seconds" \
+        --gpu-temp-limit "$gpu_temp_limit" --cpu-temp-limit "$cpu_temp_limit" --dimm-temp-limit "$dimm_temp_limit" --idle-seconds "$idle_seconds" \
         --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" --release-type "$release_type" \
         "${flags[@]}" > "$run_dir/.resume.json"
     chmod 600 -- "$run_dir/.resume.json"
@@ -339,9 +339,8 @@ prepare_nvidia_tests() {
     fi
     (( burn_gpu )) || return 0
     if (( ! install_cuda )) && [[ -z $burnin ]] && [[ ! -x $(cuda_path)/bin/nvcc ]]; then
-        # gadget-burn은 nvcc로 빌드한다. CUDA를 깔지 않았으면 GPU 버닝은 건너뛰고 CPU·RAM 등은 그대로 돈다.
-        burn_gpu=0
-        gpu_burn_skip_reason='CUDA 미설치 옵션(--no-cuda) · nvcc가 없어 GPU 버닝 생략'
+        # gadget-burn은 nvcc로 빌드한다. CUDA를 깔지 않았으면 NVIDIA 버닝만 건너뛰고 CPU·RAM·다른 가속기는 그대로 돈다.
+        gpu_burn_skip_reason='CUDA 미설치 옵션(--no-cuda) · nvcc가 없어 NVIDIA GPU 버닝 생략'
         printf '%s\n' "$gpu_burn_skip_reason" >&2
         return 0
     fi

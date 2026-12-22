@@ -50,13 +50,17 @@ dash_alive() {
 # 가속기 표 (벤더 어댑터의 dash_fields). 호출한 쪽의 frame·amax에 덧붙인다.
 # dash_accel_lines <work> "<벤더 id들>" <온도 한계>
 dash_accel_lines() {
-    local work=$1 vendors=$2 accel_limit=$3 vendor label chip pci temp limit power util perf state col row hdr shown_limit rows vendor_count=0
+    local work=$1 vendors=$2 accel_limit=$3 vendor label chip pci temp limit power util perf state col row hdr shown_limit rows rows_total=0 vendor_count=0
     for vendor in $vendors; do vendor_count=$((vendor_count+1)); done
-    printf -v hdr ' %-14s %-13s %5s %5s %5s  %11s  %5s  %-14s %s' CHIP PCI TEMP MAX LIMIT 'POWER W' UTIL PERF STATE
+    printf -v hdr ' %-10s %-13s %5s %5s %5s  %9s  %7s  %-18s %s' CHIP PCI TEMP MAX LIMIT 'POWER W' UTIL PERF STATE
     frame+=("${c_d}${hdr}${c0}")
     for vendor in $vendors; do
         label=$(accel_call "$vendor" label)
-        if (( vendor_count > 1 )); then frame+=(" ${c_b}${label}${c0}"); fi
+        if (( vendor_count > 1 )); then
+            # 벤더 사이는 빈 줄로 띄운다
+            if (( rows_total )); then frame+=(''); fi
+            frame+=(" ${c_b}${label}${c0}")
+        fi
         rows=0
         # 빈 칸이 있어도 열이 밀리지 않게 탭을 공백이 아닌 구분자로 바꿔 읽는다.
         while IFS=$'\037' read -r chip pci temp limit power util perf state; do
@@ -72,10 +76,10 @@ dash_accel_lines() {
                 (( temp >= shown_limit - 10 )) && col=$c_y
                 (( temp >= shown_limit - 2 )) && col=$c_r
             fi
-            printf -v row ' %-14s %-13s %s%5s%s %5s %5s  %11s  %5s  %-14s %s' "${chip:0:14}" "${pci:--}" "$col" "$temp" "$c0" \
+            printf -v row ' %-10s %-13s %s%5s%s %5s %5s  %9s  %7s  %-18s %s' "${chip:0:10}" "${pci:--}" "$col" "$temp" "$c0" \
                 "${amax[$vendor/$chip]:--}" "$shown_limit" "${power:--}" "${util:--}" "${perf:--}" "${state:--}"
             frame+=("$row")
-            rows=$((rows+1))
+            rows=$((rows+1)); rows_total=$((rows_total+1))
         done < <(accel_dash_fields "$vendor" "$work" | tr '\t' '\037')
         if (( ! rows )); then frame+=(" ${c_d}${label} 온도 읽는 중 (도구 없음 또는 응답 없음)${c0}"); fi
     done
@@ -94,9 +98,9 @@ dash_pcie_lines() {
         (( below )) && pitem+="${c_d}(최대 ${pmg} ${pmw})${c0}"
         if (( pcount && pcount % 4 == 0 )); then frame+=("$pline"); pline=; fi
         if [[ -z $pline ]]; then
-            if (( pcount )); then pline='       '; else pline=" ${c_b}PCIe${c0}  "; fi
+            if (( pcount )); then pline='        '; else frame+=(''); pline=" ${c_b}PCIe${c0}    "; fi
         else
-            pline+='  ·  '
+            pline+='      '
         fi
         pline+=$pitem
         pcount=$((pcount+1))
@@ -141,6 +145,7 @@ burn_dashboard_loop() {
     fi
     if burn_dashboard_wanted; then tty=1; fi
     # BMC 센서는 온도 감시가 5초마다 받는 파일을 그대로 쓴다 (BMC 추가 조회 없음)
+    local hwp_show_limits=1
     hw_panel_start "$work/hwmon" "$work/dimm-ipmi-load.txt"
     dash_open hw_panel_stop
     while :; do
@@ -152,7 +157,7 @@ burn_dashboard_loop() {
         frame=()
         frame+=("$rule")
         frame+=(" ${c_c}DEEPGadget ${title}${c0} · ${c_b}${host}${c0}   경과 $(dash_hms "$el") / $(dash_hms "$burn_seconds")   남은 $(dash_hms "$rem")")
-        frame+=(" $(dash_bar "$pct" 46) ${pct}%")
+        frame+=(" $(dash_bar "$pct" 46) ${pct}%   종료 온도 · 가속기 ${accel_limit}°C · CPU ${cpu_temp_limit:-105}°C · DIMM ${dimm_temp_limit:-70}°C")
         frame+=("$rule")
         if [[ -n $vendors ]]; then
             dash_accel_lines "$work" "$vendors" "$accel_limit"
@@ -224,7 +229,7 @@ hw_monitor() {
             -h|--help)
                 printf '%s\n' '사용 형식: [sudo] bash run-inspection.sh monitor [-n 초] [--once]' \
                     '  -n 초     갱신 간격 (기본 2초)' '  --once    한 번만 출력하고 종료 (색 없음, 파이프·로그용)' \
-                    '  root로 실행하면 BMC 센서(ipmitool), CPU 전력(RAPL), NVMe 스로틀 카운터(nvme smart-log)까지 표시합니다.'
+                    '  BMC 센서(ipmitool)는 root가 아니면 sudo -n으로 시도하고, 안 되면 sudo 없이 읽습니다.' '  CPU 전력(RAPL), NVMe 스로틀 카운터(nvme smart-log)는 root로 실행할 때 표시합니다.'
                 return 0 ;;
             *) printf '알 수 없는 옵션: %s\n' "$1" >&2; return 2 ;;
         esac

@@ -13,6 +13,8 @@ manycore_storage_paths() {
     manycore_build_dir="$manycore_storage_root/build"
     manycore_result_dir="$manycore_storage_root/result"
     manycore_logs_dir="$manycore_storage_root/logs"
+    # 실행 중 임시 파일을 한곳에 모으는 숨김 폴더 (repo 안). 실행이 끝나면 통째로 지운다.
+    manycore_tmp_dir="$manycore_storage_root/.tmp"
 }
 
 as_manycore_operator() {

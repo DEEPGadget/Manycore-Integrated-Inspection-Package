@@ -20,11 +20,11 @@ hw_panel_start() {
     hwp_bg=() hwp_cpu_prev= hwp_cpu_max=-1 hwp_t_prev= hwp_cpu_temp= hwp_nvme_text=
     declare -gA hwp_rapl_prev=() hwp_disk_prev=() hwp_temp_max=() hwp_smart_base=()
     mkdir -p -- "$hwp_dir" 2>/dev/null || :
-    if [[ -z $hwp_ipmi ]] && command -v ipmitool >/dev/null && (( EUID == 0 )); then
+    if [[ -z $hwp_ipmi ]] && command -v ipmitool >/dev/null; then
         hwp_ipmi=$hwp_dir/ipmi-sensor.txt
         (
             while kill -0 "$parent" 2>/dev/null; do
-                if LC_ALL=C timeout -k 2 15 ipmitool sensor </dev/null > "$hwp_ipmi.tmp" 2>/dev/null; then
+                if ipmi_sensor_read 30 > "$hwp_ipmi.tmp" 2>/dev/null; then
                     mv -f -- "$hwp_ipmi.tmp" "$hwp_ipmi"
                 fi
                 sleep 5
@@ -141,8 +141,9 @@ hwp_bmc_rows() {
 # 한 줄에 per개씩, 최대 max개 "이름 값" 격자. stdin: 이름<TAB>값<TAB>상태
 hwp_grid() {
     local label=$1 per=$2 max=$3 unit=${4:-}
-    local name val stat col item gline= count=0 bad=0 pad
-    printf -v pad '%*s' $(( ${#label} + 2 )) ''
+    local name val stat col item gline= count=0 bad=0 pad i nw=0 vw=0 lw
+    local -a names=() vals=() cols=() stats=()
+    # 칸 너비를 맞추려고 먼저 모두 읽는다 (이름 너비·값 너비는 이 묶음에서 가장 긴 것)
     while IFS=$'\t' read -r name val stat; do
         [[ -n $name ]] || continue
         case "$stat" in
@@ -153,20 +154,30 @@ hwp_grid() {
         esac
         count=$((count+1))
         (( count > max )) && continue
-        printf -v item '%s %s%s%s%s' "$name" "$col" "$val" "$unit" "$hwp_c0"
-        [[ $stat == ok || -z $stat || $stat == na || $stat == ns ]] || item+="${col}[${stat}]${hwp_c0}"
-        if (( count > 1 && (count - 1) % per == 0 )); then frame+=("$gline"); gline=; fi
+        name=${name:0:18}
+        [[ $stat == ok || -z $stat || $stat == na || $stat == ns ]] || val+="[$stat]"
+        val+=$unit
+        names+=("$name"); vals+=("$val"); cols+=("$col")
+        (( ${#name} > nw )) && nw=${#name}
+        (( ${#val} > vw )) && vw=${#val}
+    done
+    (( count )) || return 1
+    lw=6
+    (( ${#label} > lw )) && lw=${#label}
+    printf -v pad ' %*s' "$lw" ''
+    for (( i=0; i<${#names[@]}; i++ )); do
+        printf -v item '%-*s %s%*s%s' "$nw" "${names[i]}" "${cols[i]}" "$vw" "${vals[i]}" "$hwp_c0"
+        if (( i && i % per == 0 )); then frame+=("$gline"); gline=; fi
         if [[ -z $gline ]]; then
-            if (( count > 1 )); then gline=$pad; else gline=" ${hwp_c_b}${label}${hwp_c0} "; fi
+            if (( i )); then gline="$pad  "; else printf -v gline ' %s%-*s%s  ' "$hwp_c_b" "$lw" "$label" "$hwp_c0"; fi
         else
-            gline+='  ·  '
+            gline+='    '
         fi
         gline+=$item
     done
-    (( count )) || return 1
-    (( count > max )) && gline+="  ${hwp_c_d}외 $((count-max))개${hwp_c0}"
+    (( count > max )) && gline+="    ${hwp_c_d}외 $((count-max))개${hwp_c0}"
     frame+=("$gline")
-    if (( bad )); then frame+=("$pad${hwp_c_y}임계값 벗어난 센서 있음 · ${hwp_ipmi_hint:-ipmitool sensor} 확인${hwp_c0}"); fi
+    if (( bad )); then frame+=("$pad  ${hwp_c_y}임계값 벗어난 센서 있음 · ${hwp_ipmi_hint:-ipmitool sensor} 확인${hwp_c0}"); fi
     return 0
 }
 
@@ -213,11 +224,14 @@ hw_panel_lines() {
     (( have_w )) && watts=$(( sum_w / 1000 ))
     hwp_cpu_temp=$(hwp_cpu_temp_now)
     [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp > hwp_cpu_max )) && hwp_cpu_max=$hwp_cpu_temp
+    # 번인 중(hwp_show_limits=1)에는 설정한 종료 온도를 함께 보여 주고, 색도 그 한계 기준으로 바꾼다
+    local cpu_limit=${cpu_temp_limit:-105} limit_text=
     col=$hwp_c_g
-    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= 85 )) && col=$hwp_c_y
-    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= 95 )) && col=$hwp_c_r
-    printf -v line ' %sCPU%s   util %3s%%   temp %s%3s°C%s (max %s)   pkg %4s W' "$hwp_c_b" "$hwp_c0" "$util" \
-        "$col" "${hwp_cpu_temp:--}" "$hwp_c0" "${hwp_cpu_max/#-1/-}" "$watts"
+    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= cpu_limit - 20 )) && col=$hwp_c_y
+    [[ -n $hwp_cpu_temp ]] && (( hwp_cpu_temp >= cpu_limit - 10 )) && col=$hwp_c_r
+    (( ${hwp_show_limits:-0} )) && limit_text="  종료 ${cpu_limit}°C"
+    printf -v line ' %sCPU%s   util %3s%%   temp %s%3s°C%s (max %s)%s   pkg %4s W' "$hwp_c_b" "$hwp_c0" "$util" \
+        "$col" "${hwp_cpu_temp:--}" "$hwp_c0" "${hwp_cpu_max/#-1/-}" "$limit_text" "$watts"
     [[ -n ${hwp_cpu_note:-} ]] && line+="   · ${hwp_cpu_note}"
     frame+=("$line")
 
@@ -235,8 +249,12 @@ hw_panel_lines() {
     fi
     [[ -n ${hwp_mem_note:-} ]] && line+="   · ${hwp_mem_note}"
     frame+=("$line")
-    hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) || :
+    if hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) &&
+        (( ${hwp_show_limits:-0} )); then
+        frame[-1]+="    종료 ${dimm_temp_limit:-70}°C"
+    fi
 
+    frame+=('')
     # 디스크: /proc/diskstats 차이로 MB/s·IOPS·busy, 온도·임계값은 sysfs hwmon(nvme, drivetemp)
     local hdr dev ctrl model temp warn crit maj min rd rs wr ws ticks rest2 drows=0 nv=
     local -a rec
@@ -304,12 +322,14 @@ hw_panel_lines() {
         done < "$hwp_dir/nvme-smart.tsv"
     fi
 
-    # BMC: 전압 전체, 온도(DIMM 제외), 팬
+    # BMC: 전압 전체, 온도(DIMM 제외), 팬. 묶음마다 빈 줄로 띄우고 칸을 맞춘다.
+    frame+=('')
     if [[ -s ${hwp_ipmi:-} ]]; then
-        hwp_grid 'BMC V' 5 20 < <(hwp_bmc_rows "$hwp_ipmi" '^volts?$') || :
-        hwp_grid 'BMC T' 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') || :
-        hwp_grid 'FAN  ' 6 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
+        hwp_grid 'BMC V' 4 20 < <(hwp_bmc_rows "$hwp_ipmi" '^volts?$') && frame+=('')
+        hwp_grid 'BMC T' 4 16 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" '' 'dimm|ddr') && frame+=('')
+        hwp_grid 'FAN' 4 12 < <(hwp_bmc_rows "$hwp_ipmi" '^rpm$') || :
+        [[ -n ${frame[-1]} ]] || unset 'frame[-1]'
     else
-        frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (root·ipmitool 필요)${hwp_c0}")
+        frame+=(" ${hwp_c_b}BMC${hwp_c0}   ${hwp_c_d}센서 읽는 중 또는 없음 (ipmitool·BMC 장치 확인)${hwp_c0}")
     fi
 }

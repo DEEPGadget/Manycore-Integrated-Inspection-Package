@@ -33,6 +33,8 @@ idle_linux_temperatures() {
             [[ -r $input ]] || continue
             IFS= read -r raw < "$input" || continue
             [[ $raw =~ ^-?[0-9]+$ ]] || continue
+            # -40°C 이하는 연결되지 않은 센서가 내는 값이다 (예: 보드의 빈 T_Sensor 단자)
+            (( raw > -40000 )) || continue
             sensor=${input##*/}; sensor=${sensor%_input}
             if [[ -r ${input%_input}_label ]]; then
                 IFS= read -r sensor < "${input%_input}_label" || :
@@ -60,7 +62,9 @@ idle_platform_temperatures() {
 idle_accelerator_temperatures() {
     local id category tool fn
     for id in "${accel_registered[@]}"; do
-        if declare -F "$(accel_fn "$id" hwmon_name)" >/dev/null; then continue; fi
+        # 커널 hwmon에 이 장치 온도가 실제로 있을 때만 건너뛴다 (없으면 벤더 도구로 읽는다)
+        fn=$(accel_fn "$id" hwmon_name)
+        if declare -F "$fn" >/dev/null && grep -qs "^$("$fn")" /sys/class/hwmon/*/name; then continue; fi
         category=NPU
         if [[ $(accel_call "$id" thermal_source) == GPU ]]; then category=GPU; fi
         tool=$id
@@ -116,7 +120,7 @@ idle_nvme_smart_temperatures() {
 }
 
 idle_bmc_temperatures() {
-    LC_ALL=C timeout -k 1 12 ipmitool sensor 2>/dev/null | ipmi_sensor_rows |
+    ipmi_sensor_read 30 2>/dev/null | ipmi_sensor_rows |
         awk -F '\t' -v OFS='\t' -v unit="$ipmi_celsius" '
             {
                 if ($3 !~ unit) next
@@ -203,10 +207,11 @@ collect_idle_temperatures() {
         }
         END {
             print "버닝 후 유휴 온도 | 모듈별 원본 idle-temperatures/"
-            print "분류 | 장치 | 센서 | 최저 °C | 최고 °C | 마지막 °C | 시작 대비 °C"
+            # 수집은 버닝 직후부터 시작하므로 처음 값이 가장 뜨겁다. 냉각 = 처음 - 마지막 (양수면 식은 만큼)
+            print "분류 | 장치 | 센서 | 처음 °C | 마지막 °C | 냉각 °C | 최저 °C | 최고 °C"
             for(i=1;i<=n;i++) {
                 key=order[i]
-                printf "%s | %s | %s | %s | %+.1f\n",key,min[key],max[key],last[key],last[key]-first[key]
+                printf "%s | %.1f | %.1f | %.1f | %.1f | %.1f\n",key,first[key],last[key],first[key]-last[key],min[key],max[key]
             }
             split("CPU GPU DIMM NVMe InfiniBand", expected, " ")
             for(i=1;i<=5;i++) if (!(expected[i] in present)) print expected[i] " | 읽을 수 있는 온도 센서 없음"

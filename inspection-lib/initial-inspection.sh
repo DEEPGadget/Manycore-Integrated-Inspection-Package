@@ -197,10 +197,34 @@ initial_inspection_usage() {
 EOF
 }
 
+# 초기검수 임시 파일: 실행 동안 TMPDIR을 repo 안 .tmp/initial-<결과 키>/ 로 돌려 한곳에 모으고, 끝나면 통째로 지운다.
+# 결과 폴더에 남는 숨김 파일(.serial, .manifest.tmp, .thermal-stop-lock 등)도 함께 지운다.
+# 초기검수는 실행마다 새 결과 폴더를 쓰고 이어서 실행하지 않으므로 끝난 뒤에는 필요 없다.
+initial_tmp_begin() {
+    initial_tmp_dir="$manycore_tmp_dir/initial-$initial_result_key"
+    mkdir -p -- "$initial_tmp_dir" || return
+    own_manycore_artifact "$manycore_tmp_dir" "$initial_tmp_dir" || :
+    export TMPDIR="$initial_tmp_dir"
+}
+
+cleanup_initial_temp_files() {
+    local directory=$1 count=0
+    if [[ -n ${initial_tmp_dir:-} && -d $initial_tmp_dir ]]; then
+        count=$(find "$initial_tmp_dir" -mindepth 1 2>/dev/null | wc -l)
+        rm -rf -- "$initial_tmp_dir"
+        rmdir -- "$manycore_tmp_dir" 2>/dev/null || :
+    fi
+    if [[ -d $directory && ! -L $directory ]]; then
+        count=$(( count + $(find "$directory" -mindepth 1 -name '.*' -prune -print 2>/dev/null | wc -l) ))
+        find "$directory" -mindepth 1 -name '.*' -prune -exec rm -rf -- {} + 2>/dev/null || :
+    fi
+    if (( count )); then printf '임시 파일 %s개 정리 · %s\n' "$count" "$manycore_tmp_dir" >&2; fi
+}
+
 run_initial_inspection() {
     local -a args=("$@")
     local seconds=3600 idle_seconds=60 profile=gpu-only burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
-    local selected_gpus=all initial_result_key initial_result_dir accelerators
+    local selected_gpus=all initial_result_key initial_result_dir accelerators initial_tmp_dir=
     local nvidia=0 nvidia_serials= inventory_rc=0 install_drivers=1
     while (( $# )); do
         case "$1" in
@@ -250,6 +274,7 @@ run_initial_inspection() {
         return 2
     fi
     resolve_initial_result_dir || return
+    initial_tmp_begin || return
     printf '초기 검수 결과 폴더 %s\n' "$initial_result_dir" >&2
     record_initial_serials "$nvidia_serials" || inventory_rc=$?
     if (( inventory_rc )); then
@@ -282,6 +307,7 @@ run_initial_inspection() {
     elif [[ $profile != off ]]; then
         printf '\nPCIe 링크: 버닝 중 측정 결과 없음\n' >&2
     fi
+    cleanup_initial_temp_files "$initial_result_dir"
     printf '초기 검수 종료 · 버닝 %s · 진단 수집 %s\n' "$burn_status" "$diagnostics_rc" >&2
     if (( inventory_rc )); then return "$inventory_rc"; fi
     if (( burn_rc )); then return "$burn_rc"; fi

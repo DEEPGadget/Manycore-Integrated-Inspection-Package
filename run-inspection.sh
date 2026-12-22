@@ -57,7 +57,9 @@ usage() {
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
                           gpu-only: GPU 또는 Tenstorrent, cpu-only: CPU·RAM, off: 버닝 생략
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
-  --gpu-temp-limit N      NVIDIA 버닝 중단 온도 1~75°C (기본 75°C)
+  --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~75°C (기본 75°C)
+  --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
+  --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~85°C (기본 70°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
@@ -82,7 +84,7 @@ setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
-gpu_temp_limit=75
+gpu_temp_limit=75 cpu_temp_limit=105 dimm_temp_limit=70
 idle_seconds=60
 burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
 if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
@@ -159,7 +161,7 @@ parse_options() {
             --fio-profile) field=fio_profile ;;
             --gpus) field=burn_gpus ;;
             --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
-            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--idle-seconds)
+            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--idle-seconds)
                 field=${key#--}; field=${field//-/_} ;;
             *) die "알 수 없는 옵션: $key" ;;
         esac
@@ -300,7 +302,7 @@ apply_resume_test_options() {
         case "$1" in
             --burning) explicit_burning=1; overrides+=("$1" "$2") ;;
             --release-type) requested_release=${2,,}; overrides+=("$1" "$2") ;;
-            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
+            --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
                 overrides+=("$1" "$2") ;;
             --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
             --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
@@ -419,6 +421,10 @@ validate_inspection_options() {
         die '--gpus에는 all 또는 쉼표로 구분한 GPU 번호를 지정하세요. 예: --gpus 0,2'
     [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 75 )) ||
         die '--gpu-temp-limit은 1~75 사이의 정수로 지정하세요.'
+    [[ $cpu_temp_limit =~ ^[1-9][0-9]{0,2}$ ]] && (( cpu_temp_limit <= 105 )) ||
+        die '--cpu-temp-limit은 1~105 사이의 정수로 지정하세요.'
+    [[ $dimm_temp_limit =~ ^[1-9][0-9]?$ ]] && (( dimm_temp_limit <= 85 )) ||
+        die '--dimm-temp-limit은 1~85 사이의 정수로 지정하세요.'
     if [[ $idle_seconds != 0 ]]; then
         [[ $idle_seconds =~ ^[1-9][0-9]{1,2}$ ]] && (( idle_seconds >= 60 && idle_seconds <= 600 )) ||
             die '--idle-seconds는 60~600 사이의 정수로 지정하세요.'
