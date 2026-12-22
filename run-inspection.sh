@@ -59,7 +59,7 @@ usage() {
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~75°C (기본 75°C)
   --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
-  --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~85°C (기본 70°C)
+  --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~95°C (기본 70°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
@@ -423,8 +423,8 @@ validate_inspection_options() {
         die '--gpu-temp-limit은 1~75 사이의 정수로 지정하세요.'
     [[ $cpu_temp_limit =~ ^[1-9][0-9]{0,2}$ ]] && (( cpu_temp_limit <= 105 )) ||
         die '--cpu-temp-limit은 1~105 사이의 정수로 지정하세요.'
-    [[ $dimm_temp_limit =~ ^[1-9][0-9]?$ ]] && (( dimm_temp_limit <= 85 )) ||
-        die '--dimm-temp-limit은 1~85 사이의 정수로 지정하세요.'
+    [[ $dimm_temp_limit =~ ^[1-9][0-9]?$ ]] && (( dimm_temp_limit <= 95 )) ||
+        die '--dimm-temp-limit은 1~95 사이의 정수로 지정하세요.'
     if [[ $idle_seconds != 0 ]]; then
         [[ $idle_seconds =~ ^[1-9][0-9]{1,2}$ ]] && (( idle_seconds >= 60 && idle_seconds <= 600 )) ||
             die '--idle-seconds는 60~600 사이의 정수로 지정하세요.'
