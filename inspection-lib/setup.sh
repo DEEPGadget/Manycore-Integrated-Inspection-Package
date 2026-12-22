@@ -349,10 +349,24 @@ prepare_nvidia_tests() {
     fi
     (( burn_gpu )) || return 0
     if (( ${isolate_packages:-0} )) && [[ -z $burnin ]]; then
-        gadget_dir="$setup_workdir/projects/gadget-burn"
-        if [[ ! -x $gadget_dir/gadget_burn ]]; then
-            write_result "${prepare_item:-00_prepare}" error '격리 모드: 미리 빌드된 gadget-burn 또는 --burnin FILE이 필요합니다. 자동 빌드는 하지 않습니다.'
-            return 1
+        local toolkit
+        gadget_dir="${BURN_DIR:-$setup_workdir/projects/gadget-burn}"
+        if [[ -x $gadget_dir/gadget_burn ]]; then
+            if ! exec {gadget_build_lock}< "$gadget_dir" || ! flock -xn "$gadget_build_lock"; then
+                gpu_burn_skip_reason='격리 모드: 다른 검수가 gadget-burn을 사용 중이어서 NVIDIA 버닝을 생략했습니다.'
+            fi
+        else
+            toolkit=$(cuda_path)
+            if [[ ! -x $toolkit/bin/nvcc ]] || ! command -v make >/dev/null; then
+                gpu_burn_skip_reason='격리 모드: 기존 CUDA nvcc 또는 make가 없어 NVIDIA 버닝을 생략했습니다. 준비된 실행 파일을 --burnin으로 지정하세요.'
+            elif ! rebuild_gadget_burn; then
+                gpu_burn_skip_reason='격리 모드: gadget-burn 빌드 실패로 NVIDIA 버닝을 생략했습니다. raw/build-gadget-burn.log와 raw/setup-gadget-burn.log를 확인하세요.'
+            fi
+        fi
+        if [[ -n $gpu_burn_skip_reason ]]; then
+            printf '%s\n' "$gpu_burn_skip_reason" >&2
+        else
+            printf 'NVIDIA 버닝 실행기: %s\n' "$gadget_dir/gadget_burn" >&2
         fi
         return 0
     fi
@@ -384,7 +398,7 @@ rebuild_gadget_burn() {
     local checkout_log=raw/setup-gadget-burn.log
     local -a make_args
     if [[ -z ${BURN_DIR:-} && ! -f $source_dir/Makefile ]]; then
-        if (( ${skip_install:-0} )) && [[ $release_type != add && $release_type != rma ]]; then
+        if (( ${skip_install:-0} && ! ${isolate_packages:-0} )) && [[ $release_type != add && $release_type != rma ]]; then
             write_result "${prepare_item:-00_prepare}" error "설치 생략 모드에서 사용할 gadget-burn 소스를 찾을 수 없습니다. $source_dir"
             return 1
         fi
