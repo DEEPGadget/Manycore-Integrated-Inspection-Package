@@ -112,7 +112,7 @@ The status viewer exits at a stopping point such as a reboot request, a complete
 
 ### Watch the hardware live
 
-The burn-in screen and the standalone monitor share one hardware panel: accelerators and their PCIe link, CPU utilization, temperature and package power, RAM and swap, BMC DIMM temperatures, each disk's temperature, device thresholds (WCTEMP/CCTEMP) and read/write MB/s, IOPS and busy %, NVMe thermal-throttle counters, and BMC voltages, temperatures and fans.
+The burn-in screen and the standalone monitor share one hardware panel: accelerators and their PCIe link, CPU utilization, temperature, package power, clock and throttling, RAM and swap, BMC DIMM temperatures, each disk's temperature, device thresholds (WCTEMP/CCTEMP) and read/write MB/s, IOPS and busy %, NVMe thermal-throttle counters, and BMC voltages, temperatures and fans.
 
 To watch the same panel without any load, run:
 
@@ -122,6 +122,8 @@ bash run-inspection.sh monitor --once       # print one snapshot without colors
 ```
 
 Run it as root to include BMC sensors (`ipmitool`), CPU package power (RAPL) and NVMe throttle counters (`nvme smart-log`). Throttle counters show the increase since the monitor started, such as `TMT1 5(+2)`.
+
+The CPU clock line shows the average, lowest and highest thread clock next to the base clock. On Intel CPUs, the kernel's thermal-throttle counters show whether throttling occurred since the load or monitor started. AMD CPUs don't expose these counters. For either vendor, the line turns yellow with `기준 클럭 미만` when the average clock falls below the base clock at 80% or higher utilization. This can also come from a power limit or heavy AVX load. Burn-in saves the samples in `burnin/cpu-clock.csv` and adds a summary to `25_burnin.log`. The summary doesn't change the item's status.
 
 Press **Ctrl+C during burn-in** to stop the active load. The tool keeps the samples collected so far and proceeds to idle temperatures, any applicable NVIDIA GPU communication tests, and final logs. The run records the cancellation in `manifest.json` under `.items["25_burnin"].cancelled`.
 

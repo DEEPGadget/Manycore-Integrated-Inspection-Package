@@ -349,6 +349,7 @@ run_burnin() {
         return 0
     fi
 
+    cpu_throttle_counts > "$work/cpu-throttle-idle.txt" || :
     timestamp > "$work/load-started-at.txt"
     if burn_dashboard_wanted; then dash=1; fi
     printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
@@ -457,6 +458,7 @@ run_burnin() {
         burn_ran=1
     done
     finished=$(timestamp)
+    cpu_throttle_counts > "$work/cpu-throttle-load.txt" || :
     wait "$dash_pid" 2>/dev/null || :
     burn_quiet=0
     if (( dash )) && [[ -s $work/thermal-stop.log ]]; then head -n 1 -- "$work/thermal-stop.log" >&2 || :; fi
@@ -525,7 +527,7 @@ run_burnin() {
         done
     fi
     if ! thermal=$(temperatures "$work" "$nvidia"); then status=error; fi
-    thermal+=$'\n'"$(dimm_summary "$work")"
+    thermal+=$'\n\n'"$(cpu_clock_summary "$work")"$'\n'"$(dimm_summary "$work")"
     if { (( nvidia )) && [[ ! -s $work/gpu-idle.csv ]]; } ||
         ! grep -Eq '^(Tctl|Package id [0-9]+):' "$work/cpu-idle.log"; then
         status=error
