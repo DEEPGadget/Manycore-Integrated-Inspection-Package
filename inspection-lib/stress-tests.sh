@@ -397,8 +397,10 @@ run_burnin() {
         workloads+=("$mem_pid")
     fi
     if (( ${nvme_burn:-0} )); then
-        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fi
-        LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" --output-format=json "$work/nvme.fio" \
+        # 읽기 전용 프로필이면 fio --readonly: 프로필에 쓰기·trim이 섞여 있어도 fio가 실행을 거부해 원시 장치를 보호한다
+        local -a fio_safety=()
+        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fio_safety=(--readonly); fi
+        LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" "${fio_safety[@]}" --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
         active+=("$disk_pid")
