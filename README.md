@@ -280,6 +280,7 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 | Final diagnostic archive | `inspection-lib/log-bundle.sh` | `step logs` |
 | Status | `inspection-lib/progress.sh` | `status` |
 | Live hardware monitor | `inspection-lib/burn-dashboard.sh` | `monitor` |
+| Read-only MegaRAID status (`status`, `controllers`, `disks`, `events`) | `inspection-lib/raid.sh` | `raid` |
 
 The runtime helper libraries in `inspection-lib/` support these operations; only the entry points above are standalone commands.
 

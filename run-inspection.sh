@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
+for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup raid collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -20,6 +20,7 @@ usage() {
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
   bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
   sudo bash run-inspection.sh monitor [-n 초] [--once]
+  sudo bash run-inspection.sh raid [status|controllers|disks|events]
   sudo bash run-inspection.sh resume /경로/manifest.json
 
 모드
@@ -30,6 +31,7 @@ usage() {
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
   status       결과 상태 조회. --follow로 상태 변경을 계속 표시
   monitor      실시간 HW 화면 (가속기·PCIe·CPU·RAM·DIMM·디스크·BMC). CPU 클럭·쓰로틀링 표시, -n 갱신 간격
+  raid         MegaRAID 컨트롤러·논리 드라이브·물리 디스크·이벤트 조회 (설정 변경 없음)
   resume       재부팅 대기 중인 검수를 manifest.json으로 재개
 
 장비·경로 [start / collect / step]
@@ -410,6 +412,7 @@ case "$mode" in
         fi
         require_jq; inspection_status "$@"; exit ;;
     monitor) shift; hw_monitor "$@"; exit ;;
+    raid) shift; raid_cli "$@"; exit ;;
     step)
         step_name=${2:-}
         case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac

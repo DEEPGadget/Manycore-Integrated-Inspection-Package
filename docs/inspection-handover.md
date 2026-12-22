@@ -62,7 +62,7 @@ sudo bash setup/update-tt-firmware.sh --apply --version 19.6.0
 ### Docker, StorCLI, and Gadgetini
 
 - Docker is opt-in through `--install-docker`. On NVIDIA hosts this also configures NVIDIA Container Toolkit for Docker. The container CUDA version comes from the image tag and must be supported by the host NVIDIA driver. The standalone [Docker installer](../setup/install-docker.sh) can be run when Docker is needed separately.
-- The setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Supply a controller-specific vendor package when required.
+- The setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Use a controller-specific vendor package if needed; it must provide `/opt/MegaRAID/storcli/storcli64`. Inspection and version collection use only this path and do not search `PATH`.
 - In a new software `step prepare`, Gadgetini installation is limited to serial numbers beginning with `DG5` through `DG9`. Its installer clones the current source. When the USB link is available, setup checks the error-priority journal for its two services during startup and records the result. Without the link, setup reports that Gadgetini is waiting for it.
 
 ```bash

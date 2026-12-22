@@ -140,19 +140,7 @@ acs_view() {
 units_view() {
     awk 'BEGIN {RS=""; FS="\n"} { for(i=1;i<=NF;i++) printf "%s%s", $i,(i<NF ? " | " : "\n") }'
 }
-raid_view() {
-    awk 'tolower($0) ~ /^[[:space:]]*status[[:space:]]*=[[:space:]]*failure/ {failed=1}
-         NF {print} END {if (failed) exit 1}'
-}
-raid() {
-    local id=$1 tool
-    shift
-    if tool=$(command -v storcli64 || command -v storcli); then
-        capture "$id" raid_view 45 "$tool" "$@"
-    else
-        write_result "$id" not_collected 'StorCLI를 찾을 수 없습니다. RAID 장착 여부를 확인하세요.'
-    fi
-}
+
 pcie_device_view() {
     LC_ALL=C awk -v shown_addresses="$1" -v excluded_media="${2:-}" \
         -v scope="${3:-software}" -v onboard_addresses="${4:-}" -v view="${5:-links}" '
