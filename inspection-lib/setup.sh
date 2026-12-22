@@ -252,7 +252,16 @@ prepare_tests() {
         return 1
     fi
     # 버닝 도구가 없으면 어댑터로 준비한다 (설치를 건너뛴 검수·초기검수 포함). collect는 설치하지 않는다.
-    if (( burn_gpu )) && [[ $mode != collect ]] && ! prepare_accelerator_burn_tools "${prepare_item:-00_prepare}"; then
+    if (( burn_gpu && ${isolate_packages:-0} )); then
+        local vendor
+        while IFS= read -r vendor; do
+            [[ -n $vendor && $vendor != nvidia ]] || continue
+            if ! accel_call "$vendor" driver_ready || ! accel_call "$vendor" burn_tool_ready; then
+                write_result "${prepare_item:-00_prepare}" error "격리 모드: $vendor 호스트 드라이버 또는 준비된 버닝 도구가 없습니다."
+                return 1
+            fi
+        done < <(accel_present)
+    elif (( burn_gpu )) && [[ $mode != collect ]] && ! prepare_accelerator_burn_tools "${prepare_item:-00_prepare}"; then
         return 1
     fi
     if (( burn_gpu )) && has_accelerator furiosa-rngd; then
@@ -328,16 +337,24 @@ prepare_nvidia_tests() {
     elif [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
         if [[ -z $nccl ]] || is_managed_nccl "$nccl"; then
             nccl=$(find_cached_nccl) || nccl=
-            if [[ -z $nccl && $mode != collect ]]; then
+            if [[ -z $nccl && $mode != collect ]] && (( ! ${isolate_packages:-0} )); then
                 provision_nccl 0 || nccl=
             fi
         fi
-        if [[ ! -x $nccl && $release_type != add && $release_type != rma ]]; then
+        if [[ ! -x $nccl && $release_type != add && $release_type != rma ]] && (( ! ${isolate_packages:-0} )); then
             write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
             return 1
         fi
     fi
     (( burn_gpu )) || return 0
+    if (( ${isolate_packages:-0} )) && [[ -z $burnin ]]; then
+        gadget_dir="$setup_workdir/projects/gadget-burn"
+        if [[ ! -x $gadget_dir/gadget_burn ]]; then
+            write_result "${prepare_item:-00_prepare}" error '격리 모드: 미리 빌드된 gadget-burn 또는 --burnin FILE이 필요합니다. 자동 빌드는 하지 않습니다.'
+            return 1
+        fi
+        return 0
+    fi
     if (( ! install_cuda )) && [[ -z $burnin ]] && [[ ! -x $(cuda_path)/bin/nvcc ]]; then
         # gadget-burn은 nvcc로 빌드한다. CUDA를 깔지 않았으면 NVIDIA 버닝만 건너뛰고 CPU·RAM·다른 가속기는 그대로 돈다.
         gpu_burn_skip_reason='CUDA 미설치 옵션(--no-cuda) · nvcc가 없어 NVIDIA GPU 버닝 생략'
@@ -354,7 +371,7 @@ prepare_nvidia_tests() {
             return 1
         fi
     fi
-    if [[ -z $burnin || ${burnin##*/} == run-burnin.sh || -n ${BURN_DIR:-} ]] || grep -Eq 'gadget[_-]burn' "$burnin"; then
+    if (( ! ${isolate_packages:-0} )) && { [[ -z $burnin || ${burnin##*/} == run-burnin.sh || -n ${BURN_DIR:-} ]] || grep -Eq 'gadget[_-]burn' "$burnin"; }; then
         rebuild_gadget_burn || return
     fi
     printf 'NVIDIA 버닝 실행기: %s\n' "${burnin:-"$gadget_dir/gadget_burn"}" >&2

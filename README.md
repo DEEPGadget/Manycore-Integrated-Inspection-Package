@@ -77,9 +77,9 @@ When it finishes, open `result/inspection_SN001/hardware/`. Compare the inventor
 bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 ```
 
-The command checks or prepares drivers and tools, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request a specific NVIDIA driver or CUDA version, pass `--driver VERSION` or `--cuda VERSION`.
+The command prepares inspection tools in the checkout, checks existing drivers, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request host installation of a specific NVIDIA driver or CUDA version, pass `--host-setup` with `--driver VERSION` or `--cuda VERSION`.
 
-To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
+To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--host-setup --install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
 
 ### Check a server after an upgrade or repair
 
@@ -261,7 +261,7 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 - To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
 - Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
-- Package isolation is a design and Docker feasibility test, not a supported inspection mode yet. See the [isolation design](docs/inspection-tool-isolation.md) and [test results](spikes/isolated-root/README.md). Existing setup behavior is unchanged.
+- A new software `start` (x86-64 Ubuntu or Rocky Linux 9) installs inspection tools under checkout-local `.tmp/isolated-root/` by default; `--isolate-packages` explicitly selects this path. It uses existing host drivers and does not install CUDA, drivers, or vendor burn-in tools. Provide a prepared vendor executable where needed. Use `--host-setup` to explicitly select the older host installation workflow. See the [isolation design](docs/inspection-tool-isolation.md) and [feasibility test results](spikes/isolated-root/README.md).
 - Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
 
 ## Mock tests

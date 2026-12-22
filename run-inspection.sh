@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -22,7 +22,7 @@ usage() {
   sudo bash run-inspection.sh resume /경로/manifest.json
 
 모드
-  start        설치 후 검수 시작. 재부팅이 필요하면 같은 명령으로 재개 (기본 모드)
+  start        검수 시작 (기본 모드). 소프트웨어 신규 검수는 검수 도구를 격리 설치
   initial      NVIDIA, Furiosa RNGD, Tenstorrent 초기검수. 옵션은 initial --help 참조
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
@@ -41,7 +41,9 @@ usage() {
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
 설치 [start / step prepare]
-  --skip-install         설치·OS 설정·재부팅 단계 생략 (start 전용, HW·NEW 외에는 자동)
+  --isolate-packages     소프트웨어 신규 start의 기본값. .tmp/isolated-root/에 검수 도구 설치
+  --host-setup           기존 호스트 설치·설정 경로를 명시적으로 사용 (소프트웨어 신규 start)
+  --skip-install         공통 설치·OS 설정·재부팅 단계 생략 (start 전용, HW·NEW 외에는 자동)
   --install-docker       Docker 설치 (NVIDIA 장비는 NVIDIA Container Toolkit 포함)
   --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
   --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
@@ -96,6 +98,7 @@ if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
 nvme_mounts=()
 accelerators=
 run_tests=0 installed=0 skip_install=0 install_docker=0 setup_needs_reboot=1
+isolate_packages=0 isolate_requested=0 host_setup=0 custom_setup=0 isolated_work=
 install_cuda=1 install_nccl=1 gpu_burn_skip_reason=
 burning= inspection_type=software inspection_type_explicit=0 release_type=new
 step_name=
@@ -138,6 +141,8 @@ parse_options() {
             -h|--help) usage; exit 0 ;;
             --no-reboot) shift; continue ;;
             --run-tests) run_tests=1; shift; continue ;;
+            --isolate-packages) isolate_requested=1; shift; continue ;;
+            --host-setup) host_setup=1; shift; continue ;;
             --install-docker)
                 [[ $mode == start || $mode == resume || ( $mode == step && $step_name == prepare ) ]] ||
                     die '--install-docker는 start 또는 step prepare에서 사용할 수 있습니다.'
@@ -157,7 +162,7 @@ parse_options() {
             --installed)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 installed=1; shift; continue ;;
-            --setup) field=setup_script ;;
+            --setup) custom_setup=1; field=setup_script ;;
             --rngd-tool-dir)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 field=rngd_tool_dir ;;
@@ -395,6 +400,19 @@ validate_inspection_options() {
     release_type=${release_type,,}
     case "$inspection_type" in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다. 출고 구분은 --release-type을 사용하세요.' ;; esac
     case "$release_type" in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    if (( isolate_requested )) && { [[ $mode != start || $inspection_type != software || $release_type != new ]] || (( host_setup || custom_setup || skip_install )); }; then
+        die '--isolate-packages는 호스트 설치·설치 생략 옵션 없는 소프트웨어 신규 start에서만 사용할 수 있습니다.'
+    fi
+    if (( host_setup )) && [[ $mode != start || $inspection_type != software || $release_type != new ]]; then
+        die '--host-setup은 소프트웨어 신규 start에서만 사용할 수 있습니다.'
+    fi
+    if [[ $mode == start && $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )); then
+        isolate_packages=1
+        if (( install_docker )) || [[ -n $driver || -n $cuda ]]; then
+            die '격리 설치에서는 호스트 설치 옵션을 사용할 수 없습니다.'
+        fi
+        skip_install=1
+    fi
     if [[ $inspection_type == hardware || $release_type != new ]]; then
         skip_install=1
     elif (( skip_install )) && [[ -n $driver ]]; then
@@ -487,6 +505,10 @@ if [[ $mode == start ]]; then
     if [[ $inspection_type == software || $burning != off ]]; then run_tests=1; fi
 fi
 normalize_inspection_paths
+if (( isolate_packages )); then
+    prepare_isolated_tools "$burning" || die '격리 검수 도구 준비 실패 · 호스트에는 설치하지 않았습니다.'
+    export MANYCORE_ISOLATED_PACKAGES=1
+fi
 require_jq
 if [[ $mode == step ]]; then
     run_independent_step "$step_name" "$@"
@@ -494,7 +516,7 @@ if [[ $mode == step ]]; then
 fi
 if [[ $mode == start ]]; then
     saved_manifest=$(latest_inspection_manifest "$(result_directory)" "$inspection_type") || saved_manifest=
-    if [[ $release_type != add && $release_type != rma && -f $saved_manifest ]] &&
+    if (( ! isolate_packages )) && [[ $release_type != add && $release_type != rma && -f $saved_manifest ]] &&
         jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null &&
         pending_setup_matches_request "$saved_manifest" "$@"; then
         printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
@@ -511,5 +533,9 @@ if [[ $mode == start && $inspection_type == software ]] && (( ! skip_install ));
     install_workflow
     if (( setup_needs_reboot )); then exit 3; fi
 fi
-if (( skip_install )); then printf '설치 생략 · 기존 시험 도구를 확인한 뒤 검수 시작\n' >&2; fi
+if (( isolate_packages )); then
+    printf '호스트 설치 생략 · 격리 검수 도구 사용\n' >&2
+elif (( skip_install )); then
+    printf '설치 생략 · 기존 시험 도구를 확인한 뒤 검수 시작\n' >&2
+fi
 run_workflow
