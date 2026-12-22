@@ -27,7 +27,7 @@ usage() {
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
   status       결과 상태 조회. --follow로 상태 변경을 계속 표시
-  monitor      실시간 HW 화면 (가속기·PCIe·CPU·RAM·DIMM·디스크·BMC). 번인 화면과 같은 표, -n 갱신 간격
+  monitor      실시간 HW 화면 (가속기·PCIe·CPU·RAM·DIMM·디스크·BMC). CPU 클럭·쓰로틀링 표시, -n 갱신 간격
   resume       재부팅 대기 중인 검수를 manifest.json으로 재개
 
 장비·경로 [start / collect / step]
@@ -55,7 +55,9 @@ usage() {
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
-                          gpu-only: GPU 또는 Tenstorrent, cpu-only: CPU·RAM, off: 버닝 생략
+                          gpu-only: 감지된 가속기(NVIDIA·RNGD·Tenstorrent)만 부하
+                          cpu-only: CPU·RAM 부하, NCCL 생략
+                          off: 버닝만 생략 (조건을 충족하면 NCCL은 별도로 실행)
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~75°C (기본 75°C)
   --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
@@ -66,10 +68,13 @@ usage() {
   --burnin FILE           NVIDIA 버닝 실행 파일 지정
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
   --fio FILE              NVMe 부하에 쓸 fio 실행 파일 지정 (기본 PATH의 fio)
-  --fio-profile NAME|FILE NVMe 부하 fio 프로필: heat(기본, 발열 최대화) | mixed(순차·랜덤 5단계) | light(예전 가벼운 부하)
-                          | readonly(쓰기 없이 루트 포함 모든 NVMe 원시 장치 읽기)
-                          또는 프로필 파일 경로 (fio-profiles/ 참고)
+  --fio-profile NAME|FILE NVMe 부하 프로필 (full에서 사용): heat(기본) | mixed | light | readonly
+                          readonly: 루트 디스크 포함 NVMe 원시 장치를 fio --readonly로 읽기만 함
+                          또는 사용자 프로필 파일 경로 (fio-profiles/ 참고)
 
+  가속기·CPU·DIMM 온도 한계는 각각 적용. 초기검수는 별도 기본값 사용 (initial --help).
+  --gpus는 NVIDIA에만 적용. RNGD·Tenstorrent는 감지된 장치 전체를 시험.
+  NCCL은 소프트웨어 검수에서 선택된 NVIDIA GPU가 2개 이상일 때 실행 가능.
   소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
   종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.

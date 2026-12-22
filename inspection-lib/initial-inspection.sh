@@ -191,7 +191,7 @@ initial_inspection_usage() {
   드라이버가 없으면 자동 설치합니다 (NVIDIA는 버닝 시 CUDA 포함). 설치 후 장치가 잡히지 않으면
   재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
   버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
-  가속기가 70°C에 도달하면 버닝을 중단합니다.
+  온도 한계: 가속기 70°C · CPU 105°C · DIMM 85°C. 초기검수에서는 온도 옵션을 따로 받지 않습니다.
   결과   result/initial/YYYY-MM-DD/HHMMSS_나노초/
   진단   serial.txt, pcie-link.txt (버닝 중 PCIe 세대·폭), dmesg.log, 장치별 정보 로그, 어댑터별 진단(NVIDIA 버그 리포트 등)
 EOF

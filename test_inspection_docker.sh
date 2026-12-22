@@ -9,6 +9,7 @@ base=$(mktemp -d)
 trap 'rm -rf "$base"' EXIT
 mkdir "$base/bin" "$base/scratch"
 export PATH="$base/bin:$PATH" MANYCORE_STORAGE_ROOT="$base/storage"
+bash "$(dirname -- "${BASH_SOURCE[0]}")/test_inspection_help.sh"
 
 saved_option() {
     jq -er --arg option "$2" '. as $args | index($option) as $i | $args[$i+1]' "$1"
