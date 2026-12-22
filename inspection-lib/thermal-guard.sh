@@ -79,7 +79,7 @@ thermal_watch() {
 # start_thermal_guard <work> "<가속기 벤더 id 목록>" <감시할 부하 PID...>
 start_thermal_guard() {
     local work=$1 vendors=$2 entry vendor limit
-    local -a entries=("CPU:${cpu_temp_limit:-105}" "DIMM:${dimm_temp_limit:-70}")
+    local -a entries=("CPU:${cpu_temp_limit:-105}" "DIMM:${dimm_temp_limit:-85}")
     shift 2
     limit=$(accel_temp_limit)
     if [[ ! -f $work/dimm-temperatures.tsv ]]; then

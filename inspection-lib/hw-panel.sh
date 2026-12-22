@@ -251,7 +251,7 @@ hw_panel_lines() {
     frame+=("$line")
     if hwp_grid DIMM 6 18 '°C' < <(hwp_bmc_rows "$hwp_ipmi" "$ipmi_celsius" 'dimm|ddr' | sort -t $'\t' -k1,1V) &&
         (( ${hwp_show_limits:-0} )); then
-        frame[-1]+="    종료 ${dimm_temp_limit:-70}°C"
+        frame[-1]+="    종료 ${dimm_temp_limit:-85}°C"
     fi
 
     frame+=('')

@@ -59,7 +59,7 @@ usage() {
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~75°C (기본 75°C)
   --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
-  --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~95°C (기본 70°C)
+  --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~95°C (기본 85°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
@@ -84,7 +84,7 @@ setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
-gpu_temp_limit=75 cpu_temp_limit=105 dimm_temp_limit=70
+gpu_temp_limit=75 cpu_temp_limit=105 dimm_temp_limit=85
 idle_seconds=60
 burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
 if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
