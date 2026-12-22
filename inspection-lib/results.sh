@@ -24,6 +24,10 @@ scratch_runs=()
 
 timestamp() { date --iso-8601=seconds; }
 have() { command -v "$1" >/dev/null; }
+# DG serials carry the model number after "DG", for example DG5102100120 is a DG5.
+serial_dg_model() { [[ ${1^^} =~ ^DG([1-9]) ]] && printf '%s\n' "${BASH_REMATCH[1]}"; }
+# Gadgetini ships with DG5 and later. Setup and item 16 both use this rule.
+gadgetini_install_target() { local model; model=$(serial_dg_model "$1") && (( model >= 5 )); }
 is_test_ssd_host() { [[ ${1,,} =~ (^|[._-])test-ssd($|[._-]) ]]; }
 
 lock_results() {

@@ -270,4 +270,11 @@ docker build -t manycore-inspection-test -f Dockerfile.test .
 docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test
 ```
 
+The item 16 (Gadgetini) check and the shared `start` / `step prepare` install decisions have their own quick tests:
+
+```bash
+docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test bash /work/test_gadgetini_log.sh
+docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test bash /work/test_setup_paths.sh
+```
+
 Use a test server to verify kernel driver loading, physical sensor readings, firmware behavior, and actual burn-in.
