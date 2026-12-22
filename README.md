@@ -282,3 +282,5 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 | Live hardware monitor | `inspection-lib/burn-dashboard.sh` | `monitor` |
 
 The runtime helper libraries in `inspection-lib/` support these operations; only the entry points above are standalone commands.
+
+On Ubuntu, the first isolated preparation downloads Ubuntu Base once into `.tmp/isolated-root/cache/`. Later runs verify and reuse that archive while creating a fresh run directory. If the archive is corrupt, preparation downloads and verifies a replacement. APT still needs access to package repositories. Rocky Linux does not use an Ubuntu Base archive.

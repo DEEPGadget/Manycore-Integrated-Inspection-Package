@@ -1,7 +1,49 @@
 #!/usr/bin/env bash
 # Installs tools into a disposable filesystem, never the host package database.
+isolated_ubuntu_archive() (
+    local cache=$1 name=$2 digest=$3 url=$4 archive actual temporary= lock
+    [[ ! -L $cache ]] && mkdir -m 700 -p -- "$cache" && check_root_path "$cache" || {
+        printf '관리자 소유의 격리 설치 캐시를 확인하세요: %s\n' "$cache" >&2
+        return 2
+    }
+    # Lock the directory itself; a partial download never becomes a cache entry.
+    exec {lock}< "$cache" && flock -x "$lock" || return
+    archive="$cache/$name"
+    if [[ -e $archive || -L $archive ]]; then
+        [[ -f $archive ]] && check_root_path "$archive" || {
+            printf '격리 설치 캐시 파일이 안전하지 않습니다: %s\n' "$archive" >&2
+            return 2
+        }
+        actual=$(sha256sum < "$archive") || return
+        if [[ ${actual%% *} == "$digest" ]]; then
+            printf 'Ubuntu Base 캐시 재사용 · %s\n' "$name" >&2
+            printf '%s\n' "$archive"
+            return 0
+        fi
+        printf 'Ubuntu Base 캐시 체크섬 불일치 · 다시 다운로드: %s\n' "$name" >&2
+    fi
+    temporary=$(mktemp -- "$cache/.ubuntu-base.XXXXXXXX") || return
+    trap 'rm -f -- "$temporary"' EXIT
+    if command -v curl >/dev/null; then
+        curl --fail --silent --show-error --location --proto '=https' --max-time 180 --output "$temporary" "$url" || return
+    elif command -v wget >/dev/null; then
+        wget -q --https-only --timeout=30 --tries=2 -O "$temporary" "$url" || return
+    else
+        printf '격리 루트 다운로드에 curl 또는 wget이 필요합니다.\n' >&2
+        return 2
+    fi
+    actual=$(sha256sum < "$temporary") || return
+    if [[ ${actual%% *} != "$digest" ]]; then
+        printf '다운로드한 Ubuntu Base의 체크섬이 일치하지 않습니다: %s\n' "$name" >&2
+        return 2
+    fi
+    mv -fT -- "$temporary" "$archive" || return
+    printf 'Ubuntu Base 캐시 저장 · %s\n' "$name" >&2
+    printf '%s\n' "$archive"
+)
+
 isolated_ubuntu_root() {
-    local root=$1 version=$2 image digest url archive="$isolated_work/ubuntu-base.tar.gz"
+    local root=$1 version=$2 image digest name url archive
     shift 2
     case "$version" in
         22.04) image=22.04.5; digest=242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a ;;
@@ -9,18 +51,11 @@ isolated_ubuntu_root() {
         26.04) image=26.04.1; digest=a496a960472ce474a59590b8987d3a1135d3cbef1991f3b1abe8cacfea8bf85a ;;
         *) return 2 ;;
     esac
-    url="https://cdimage.ubuntu.com/ubuntu-base/releases/$version/release/ubuntu-base-$image-base-amd64.tar.gz"
-    if command -v curl >/dev/null; then
-        curl --fail --silent --show-error --location --proto '=https' --max-time 180 --output "$archive" "$url" || return
-    elif command -v wget >/dev/null; then
-        wget -q --https-only --timeout=30 --tries=2 -O "$archive" "$url" || return
-    else
-        printf '격리 루트 다운로드에 curl 또는 wget이 필요합니다.\n' >&2
-        return 2
-    fi
-    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - || return
+    name="ubuntu-base-$image-base-amd64.tar.gz"
+    url="https://cdimage.ubuntu.com/ubuntu-base/releases/$version/release/$name"
+    archive=$(isolated_ubuntu_archive "${isolated_work%/*}/cache" "$name" "$digest" "$url") || return
     tar -xzf "$archive" -C "$root" || return
-    rm -f -- "$archive" "$root/etc/resolv.conf" || return
+    rm -f -- "$root/etc/resolv.conf" || return
     # apt downloads as _apt inside the chroot; do not inherit the inspection umask.
     install -m 644 -- /etc/resolv.conf "$root/etc/resolv.conf" || return
     mkdir -p -- "$root/dev" || return
