@@ -227,7 +227,8 @@ prepare_tests() {
         write_result "${prepare_item:-00_prepare}" error '부하 시험에는 관리자 권한이 필요합니다.'
         return 1
     fi
-    if [[ $burning != cpu-only ]] && { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
+    if [[ $burning != cpu-only && ( $burning != off || ${isolate_packages:-0} != 1 ) ]] &&
+        { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
         write_result "${prepare_item:-00_prepare}" error '지원되는 가속기를 확인할 수 없습니다. PCI ID와 장착 상태를 확인하세요.'
         return 1
     fi

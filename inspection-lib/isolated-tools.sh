@@ -21,7 +21,8 @@ isolated_ubuntu_root() {
     printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - || return
     tar -xzf "$archive" -C "$root" || return
     rm -f -- "$archive" "$root/etc/resolv.conf" || return
-    cp -- /etc/resolv.conf "$root/etc/resolv.conf" || return
+    # apt downloads as _apt inside the chroot; do not inherit the inspection umask.
+    install -m 644 -- /etc/resolv.conf "$root/etc/resolv.conf" || return
     mkdir -p -- "$root/dev" || return
     local name minor
     for name in null zero random urandom; do
