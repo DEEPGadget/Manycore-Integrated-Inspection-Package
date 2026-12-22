@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps; do
+for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -15,6 +15,7 @@ usage() {
 사용 형식
   bash run-inspection.sh [start] [옵션]
   bash run-inspection.sh initial [옵션]
+  bash run-inspection.sh prepare-tools [--burning PROFILE]
   bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
   bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
@@ -24,6 +25,7 @@ usage() {
 모드
   start        검수 시작 (기본 모드). 소프트웨어 신규 검수는 검수 도구를 격리 설치
   initial      NVIDIA, Furiosa RNGD, Tenstorrent 초기검수. 옵션은 initial --help 참조
+  prepare-tools  실제 부하 없이 격리 검수 도구만 설치. 독립 실행: bash inspection-lib/isolated-tools.sh
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
   step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
   status       결과 상태 조회. --follow로 상태 변경을 계속 표시
@@ -210,52 +212,6 @@ require_jq() {
     have jq || die 'jq를 설치할 수 없습니다.'
 }
 
-run_workflow() {
-    local ready=1 item
-    update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" --arg release "$release_type" \
-        '.burning = $burning | .burn_gpus = $gpus | .release_type = $release'
-    if record_accelerators; then
-        prepare_tests || ready=0
-    else
-        write_result 00_prepare error 'lspci로 가속기를 식별할 수 없습니다.'
-        ready=0
-    fi
-    collect_hardware_step
-    stage tests
-    if (( ready && run_tests )); then
-        run_stress_tests
-    else
-        local reason='기본 수집 모드'
-        (( ! run_tests )) || reason='시험 준비 오류'
-        if [[ $inspection_type == hardware ]]; then reason='하드웨어 검수에서 부하 시험 생략'; fi
-        for item in 25_burnin 26_memory_test 27_disk_test; do
-            write_result "$item" not_collected "$reason"
-        done
-        if [[ $inspection_type == hardware ]]; then reason='NCCL은 소프트웨어 검수에서 실행합니다.'; fi
-        write_result 28_nccl not_collected "$reason"
-    fi
-    if [[ $inspection_type == software ]]; then
-        collect_final_logs_step
-    else
-        for item in 29_raid_events 30_dmesg 31_sel 32_log_bundle; do
-            write_result "$item" not_collected "소프트웨어 검수에서 수집"
-        done
-    fi
-    update_manifest --arg at "$(timestamp)" '.finished_at = $at'
-    if (( ready )); then
-        stage exporting
-        if ! publish_inspection_outputs; then
-            printf '검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
-            stage export_failed
-            return 2
-        fi
-        stage ready_for_review
-    else
-        stage blocked
-        exit 2
-    fi
-}
-
 check_root_path() {
     check_result_path "$1" 0
 }
@@ -323,50 +279,6 @@ apply_resume_test_options() {
     if (( ${#overrides[@]} )); then parse_options "${overrides[@]}"; fi
 }
 
-resume() {
-    local mode=resume
-    (( EUID == 0 )) || die '검수 재개에는 관리자 권한이 필요합니다.'
-    if grep -Eq '/manycore-inspection_[^/[:space:]]+\.service(/|$)' /proc/self/cgroup; then
-        die '서버에 접속해 같은 검수 명령을 직접 다시 실행하세요.'
-    fi
-    [[ $# -ge 1 && ${1##*/} == manifest.json && ! -L $1 ]] || die 'manifest.json 경로를 지정하세요.'
-    local requested=$1 checkpoint
-    shift
-    manifest=$(realpath -e -- "$requested") || die '검수 결과 목록을 찾을 수 없습니다.'
-    run_dir=${manifest%/*}
-    case_dir=$run_dir
-    if [[ ${run_dir%/*} == */raw ]]; then
-        check_root_path "${run_dir%/*}" || die "관리자 소유의 검수 이력 경로를 지정하세요."
-        case_dir=${run_dir%/raw/*}
-    elif [[ ${run_dir##*/} == software ]]; then
-        case_dir=${run_dir%/*}
-    fi
-    lock_results "${case_dir%/*}" || exit 2
-    checkpoint="$run_dir/.resume.json"
-    check_root_path "$case_dir" && check_root_path "$run_dir" &&
-        check_root_path "$manifest" && check_root_path "$checkpoint" ||
-        die '관리자 소유의 검수 실행 파일을 지정하세요.'
-    exec {run_lock}< "$run_dir"
-    flock -xn "$run_lock" || die '이 검수 실행은 이미 진행 중입니다.'
-    trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
-    [[ $(jq -r '.stage' "$manifest") == awaiting_reboot ]] || die '재부팅 대기 상태에서만 재개할 수 있습니다.'
-    announce
-    if [[ $(jq -r '.setup_boot_id' "$manifest") == "$(boot_id)" ]]; then
-        printf '아직 재부팅하지 않았습니다. 재부팅 후 같은 검수 명령을 다시 실행하세요.\n' >&2
-        exit 3
-    fi
-    load_saved_options "$checkpoint"
-    apply_resume_test_options "$@"
-    validate_inspection_options
-    normalize_inspection_paths
-    host=$(jq -r '.hostname' "$manifest")
-    run_started_at=$(jq -er '.started_at' "$manifest")
-    trap stop_run INT TERM
-    disarm_resume
-    finish_tt_firmware_prepare || { stage awaiting_reboot; return 2; }
-    run_workflow
-}
-
 require_setup_workdir() {
     if [[ $setup_workdir == "$manycore_build_dir" ]]; then
         ensure_manycore_dir "$manycore_storage_root"
@@ -406,7 +318,11 @@ validate_inspection_options() {
     if (( host_setup )) && [[ $mode != start || $inspection_type != software || $release_type != new ]]; then
         die '--host-setup은 소프트웨어 신규 start에서만 사용할 수 있습니다.'
     fi
-    if [[ $mode == start && $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )); then
+    if [[ $mode == prepare-tools ]]; then
+        [[ $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )) ||
+            die 'prepare-tools는 소프트웨어 신규 검수의 격리 도구만 준비합니다.'
+    fi
+    if [[ $mode == start || $mode == prepare-tools ]] && [[ $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )); then
         isolate_packages=1
         if (( install_docker )) || [[ -n $driver || -n $cuda ]]; then
             die '격리 설치에서는 호스트 설치 옵션을 사용할 수 없습니다.'
@@ -478,25 +394,38 @@ case "$mode" in
         shift
         run_initial_inspection "$@"
         exit ;;
-    resume) shift; [[ $# == 1 ]] || die 'manifest.json 경로를 지정하세요.'; require_jq; resume "$@"; exit ;;
-    status) shift; require_jq; inspection_status "$@"; exit ;;
+    resume)
+        shift
+        if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+            printf '%s\n' '사용 형식: sudo bash run-inspection.sh resume /경로/manifest.json'
+            exit 0
+        fi
+        [[ $# == 1 ]] || die 'manifest.json 경로를 지정하세요.'
+        require_jq; resume "$@"; exit ;;
+    status)
+        shift
+        if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+            printf '%s\n' '사용 형식: bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]'
+            exit 0
+        fi
+        require_jq; inspection_status "$@"; exit ;;
     monitor) shift; hw_monitor "$@"; exit ;;
     step)
         step_name=${2:-}
         case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac
         shift 2 ;;
-    start|collect) if (( $# )); then shift; fi ;;
+    start|collect|prepare-tools) if (( $# )); then shift; fi ;;
     --*) mode=start ;;
     *) usage >&2; exit 2 ;;
 esac
 parse_options "$@"
-if [[ $mode == start || $mode == step ]]; then
+if [[ $mode == start || $mode == step || $mode == prepare-tools ]]; then
     if (( EUID != 0 )); then
         have sudo || die '검수에는 sudo 또는 관리자 계정이 필요합니다.'
         if [[ $mode == step ]]; then
             exec sudo -- bash "$script_dir/run-inspection.sh" step "$step_name" "$@"
         fi
-        exec sudo -- bash "$script_dir/run-inspection.sh" start "$@"
+        exec sudo -- bash "$script_dir/run-inspection.sh" "$mode" "$@"
     fi
     apply_start_defaults
 fi
@@ -508,6 +437,10 @@ normalize_inspection_paths
 if (( isolate_packages )); then
     prepare_isolated_tools "$burning" || die '격리 검수 도구 준비 실패 · 호스트에는 설치하지 않았습니다.'
     export MANYCORE_ISOLATED_PACKAGES=1
+    if [[ $mode == prepare-tools ]]; then
+        printf '격리 검수 도구 준비 완료 · %s\n' "$isolated_work/bin"
+        exit 0
+    fi
 fi
 require_jq
 if [[ $mode == step ]]; then

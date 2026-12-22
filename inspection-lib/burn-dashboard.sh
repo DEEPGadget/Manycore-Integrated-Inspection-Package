@@ -277,3 +277,7 @@ hw_monitor() {
     rm -rf -- "$state_dir"
     dash_close
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" monitor "$@"
+fi

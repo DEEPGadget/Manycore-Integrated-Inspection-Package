@@ -60,7 +60,7 @@ prepare_isolated_tools() {
         ubuntu:22.04|ubuntu:24.04|ubuntu:26.04)
             isolated_ubuntu_root "$root" "$version" "${packages[@]}" lm-sensors || return
             loader="$root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
-            libpaths="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu"
+            libpaths="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/ceph"
             ;;
         rocky:9|rocky:9.*)
             dnf -y -q --noplugins --installroot="$root" --releasever=9 \
@@ -93,5 +93,13 @@ prepare_isolated_tools() {
         [[ -x $isolated_work/bin/$name ]] || { printf '격리 실행 파일 누락: %s\n' "$name" >&2; return 2; }
     done
     "$isolated_work/bin/jq" -en '1 == 1' >/dev/null || return
+    "$isolated_work/bin/nvme" version >/dev/null || return
+    "$isolated_work/bin/sensors" -v >/dev/null || return
+    if [[ -x $isolated_work/bin/fio ]]; then "$isolated_work/bin/fio" --version >/dev/null || return; fi
+    if [[ -x $isolated_work/bin/stress-ng ]]; then "$isolated_work/bin/stress-ng" --version >/dev/null || return; fi
     export PATH="$isolated_work/bin:$PATH"
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" prepare-tools "$@"
+fi

@@ -313,3 +313,7 @@ run_initial_inspection() {
     if (( burn_rc )); then return "$burn_rc"; fi
     return "$diagnostics_rc"
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" initial "$@"
+fi

@@ -261,16 +261,24 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 - To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
 - Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
-- A new software `start` (x86-64 Ubuntu or Rocky Linux 9) installs inspection tools under checkout-local `.tmp/isolated-root/` by default; `--isolate-packages` explicitly selects this path. It uses existing host drivers and does not install CUDA, drivers, or vendor burn-in tools. Provide a prepared vendor executable where needed. Use `--host-setup` to explicitly select the older host installation workflow. See the [isolation design](docs/inspection-tool-isolation.md) and [feasibility test results](spikes/isolated-root/README.md).
+- A new software `start` (x86-64 Ubuntu or Rocky Linux 9) installs inspection tools under checkout-local `.tmp/isolated-root/` by default; `--isolate-packages` explicitly selects this path. It uses existing host drivers and does not install CUDA, drivers, or vendor burn-in tools. Provide a prepared vendor executable where needed. Use `--host-setup` to explicitly select the older host installation workflow. See the [isolation design](docs/inspection-tool-isolation.md) for details.
 - Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
 
-## Mock tests
+## Standalone inspection commands
 
-Developers can run the scripted mock suite on a machine with Docker. The suite checks argument handling, branches, and output files with simulated hardware tools.
+Use `bash <script>` to run a module directly, or use the matching `run-inspection.sh` command. Both paths use the same workflow.
 
-```bash
-docker build -t manycore-inspection-test -f Dockerfile.test .
-docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test
-```
+| Operation | Standalone script | Integrated command |
+| --- | --- | --- |
+| Full inspection | `inspection-lib/workflow.sh` | `start` |
+| Resume after reboot | `inspection-lib/workflow.sh resume` | `resume` |
+| Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `prepare-tools` |
+| Initial accelerator inspection | `inspection-lib/initial-inspection.sh` | `initial` |
+| Host preparation | `inspection-lib/setup.sh` | `step prepare` |
+| Hardware inventory | `inspection-lib/collect.sh` | `step baseline` |
+| Burn-in and communication tests | `inspection-lib/stress-tests.sh` | `step tests` |
+| Final diagnostic archive | `inspection-lib/log-bundle.sh` | `step logs` |
+| Status | `inspection-lib/progress.sh` | `status` |
+| Live hardware monitor | `inspection-lib/burn-dashboard.sh` | `monitor` |
 
-Use a test server to verify kernel driver loading, physical sensor readings, firmware behavior, and actual burn-in.
+The runtime helper libraries in `inspection-lib/` support these operations; only the entry points above are standalone commands.
