@@ -229,7 +229,7 @@ ls -lh result/inspection_SN001/software/attachments/
 | --- | --- |
 | CPU, RAM, storage, and accelerators | `05_cpu.log`, `06_memory.log`, `07_storage.log`, `08_gpu.log` |
 | Expansion cards, networking, RAID, and PCIe | `09_infiniband.log` through `14_usb.log` |
-| PSU, Gadgetini, BIOS, and operating system settings | `15_psu.log` through `24_persistence.log` |
+| PSU, Gadgetini, BIOS, and operating system settings | `15_psu.log` through `24_persistence.log`. A software inspection that finds persistence mode disabled installs and enables the boot-time persistence service and records the before/after state in `24_persistence.log`. |
 | Load results and GPU communication | `25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log` |
 | Temperature measurements before, during, and after load | `attachments/burnin-temperatures.csv`, with one row per timestamp and one column per sensor. A blank cell means that sensor had no reading at that time. |
 | Kernel and management controller events | `30_dmesg.log`, `31_sel.log`, and the complete snapshots `attachments/dmesg.log` and `attachments/ipmi-sel.log` |
