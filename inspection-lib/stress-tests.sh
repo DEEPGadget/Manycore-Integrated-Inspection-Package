@@ -321,7 +321,7 @@ run_burnin() {
             n=split(targets, ids, ",")
             for (i=1; i<=n; i++) if (!(ids[i] in safe)) exit 1
         }' "$work/gpu-idle.csv"; then
-        thermal_abort=1
+        idle_check_failed=1
         write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
         if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
         return 0
@@ -754,7 +754,7 @@ publish_burnin_temperatures() (
 )
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
+    local thermal_abort=0 idle_check_failed=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
     local -a mem=()
     if (( ! nvme_burn )); then
         if [[ $burning == full ]]; then
@@ -816,6 +816,8 @@ run_stress_tests() {
         write_result 28_nccl not_collected '초기검수는 NCCL 시험 생략'
     elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
+    elif (( idle_check_failed )); then
+        write_result 28_nccl not_collected '버닝 시작 전 유휴 온도 확인 실패로 NCCL을 생략했습니다.'
     elif [[ $burning == cpu-only ]]; then
         write_result 28_nccl not_collected 'cpu-only 프로필에서 NCCL 생략'
     elif ! has_accelerator nvidia; then
