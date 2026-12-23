@@ -144,7 +144,8 @@ collect_nccl_comparison() {
             settings+=(NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL=SYS)
             label='NCCL P2P 활성 요청 (NCCL_P2P_DISABLE=0, NCCL_P2P_LEVEL=SYS)'
         fi
-        if (( ng <= 1 )); then
+        # 계획된 그룹이 하나라도 있으면 (고립 GPU가 제외됐어도) 그룹 기준으로 실행한다.
+        if (( selected_gpu_count <= 8 )); then
             if [[ -n $burn_gpu_uuids ]]; then settings+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
             printf '%s · GPU %s장 · 대상 %s\n' "$label" "$selected_gpu_count" "$burn_gpus" >&2
             rc=0
@@ -171,9 +172,9 @@ collect_nccl_comparison() {
             report+=$'\n'"$summary"
             continue
         fi
-        printf '%s · GPU %s장 · 대상 %s · 토폴로지 그룹 %s개\n' "$label" "$selected_gpu_count" "$burn_gpus" "$ng" >&2
+        printf '%s · 선택 GPU %s장 (%s) · 토폴로지 그룹 %s개\n' "$label" "$selected_gpu_count" "$burn_gpus" "$ng" >&2
         if [[ -n $note ]]; then printf '%s\n' "$note" >&2; fi
-        report+="${report:+$'\n\n'}$label · 대상 $burn_gpus · GPU $selected_gpu_count장 · 토폴로지 그룹 $ng개${note:+ · $note}"
+        report+="${report:+$'\n\n'}$label · 선택 GPU $selected_gpu_count장 ($burn_gpus) · 토폴로지 그룹 $ng개${note:+ · $note}"
         for (( gi=0; gi<ng; gi++ )); do
             IFS=, read -ra gid <<< "${nccl_groups[$gi]}"
             devices=

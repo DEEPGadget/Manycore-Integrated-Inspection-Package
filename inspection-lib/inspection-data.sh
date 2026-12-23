@@ -75,22 +75,22 @@ inspection_component_rows() {
     if [[ -s $run_dir/raw/data-gpus.csv ]]; then
         awk -F ',[[:space:]]*' -v OFS='\t' '$1 ~ /^[0-9]+$/ && NF==12 {print "GPU",$5,$2,$3,""}' "$run_dir/raw/data-gpus.csv"
     fi
-    if [[ -s $run_dir/raw/10_other_pci.log ]]; then
+    # raw/10_other_pci.log는 lspci 원문이다. 표는 기존 제외 규칙을 적용한 보고서에서 읽는다.
+    path="$run_dir/10_other_pci.log"
+    if [[ -s $path ]]; then
         awk -F '[[:blank:]]+[|][[:blank:]]+' -v OFS='\t' '
             {sub(/[[:blank:]]+$/,"",$1); sub(/^[[:blank:]]+/,"",$3)}
             $1=="PCIe 스위치" {print "PCIe",$2,$3,"",""}
             $1=="InfiniBand" {print "InfiniBand",$2,$3,"",""}
             $1=="RDMA NIC" {print "NIC",$2,$3,"",""}
             $1=="RAID" {print "RAID",$2,$3,"",""}
-            $1=="SAS HBA" {print "HBA",$2,$3,"",""}' "$run_dir/raw/10_other_pci.log"
+            $1=="SAS HBA" {print "HBA",$2,$3,"",""}' "$path"
     fi
 }
 
-# 장착 부품 시리얼을 한 항목(35_component_serials)으로 모은다. 이미 수집된 원본만 다시 파싱한다:
-# data-board-cpu.log(dmidecode -t 0,2,4)의 CPU·메인보드, 06_memory의 DIMM, 07_storage의 드라이브,
-# data-gpus.csv의 GPU, 10_other_pci의 확장카드. 행은 앱 export의 hw/serials.csv와 같은
-# inspection_component_rows를 써서 결과와 export가 갈리지 않는다. CPU 시리얼은 SMBIOS Type 4에
-# 시리얼 필드가 없어 벤더가 노출할 때만 채워지고, 원본 결측 사유는 결과 상태에 남긴다.
+# 장착 부품 시리얼을 한 항목(35_component_serials)으로 모은다. 확장카드는 기존 PCIe
+# 보고서에서 모델과 주소를 읽는다. 앱 export(hw/serials.csv)와 같은 행 소스를 쓰고,
+# CPU 시리얼은 펌웨어가 SMBIOS에 제공할 때만 채운다. 원본 결측은 결과 상태에 남긴다.
 collect_component_serials() {
     local raw=raw/35_component_serials.log rows missing= status=collected table
     rows=$(inspection_component_rows) || rows=
@@ -113,7 +113,7 @@ collect_component_serials() {
         fi
         # 행의 빈 시리얼 필드는 탭 압축이 없는 awk로 렌더링한다 (bash read면 다음 열이 밀린다)
         printf '%s\n' "$rows" | awk -F '\t' 'NF {printf "%s | %s | %s | %s | %s\n", $1, ($2==""?"-":$2), $3, ($4==""?"-":$4), $5}'
-        printf '\n비고: CPU 시리얼은 SMBIOS Processor Information에 시리얼 필드가 없어 공란이며, 벤더가 노출하는 경우에만 표기됩니다.\n'
+        printf '\n비고: CPU 시리얼은 펌웨어가 SMBIOS를 통해 제공하는 경우에만 표시됩니다.\n'
         if [[ -n $missing ]]; then
             printf '결측 원본: %s\n' "${missing% }"
         fi
