@@ -56,15 +56,18 @@ remediate_nvidia_persistence() {
     action+="persistence mode 비활성 GPU ${disabled}장 감지 (전체 ${total}장)"$'\n'
     if (( na > 0 )); then action+="미지원(N/A) ${na}장은 조치 대상 제외"$'\n'; fi
     action+="$unit_src를 $unit_dir/$unit_name에 설치"$'\n'
-    action+="systemctl daemon-reload · enable --now (부팅마다 nvidia-smi -pm 1 자동 적용)"$'\n'
+    action+="systemctl daemon-reload · enable (부팅 자동 적용) · restart (즉시 재적용)"$'\n'
+    # RemainAfterExit=yes 유닛은 이미 active (exited)면 start로 재실행되지 않는다.
     if [[ ! -r $unit_src ]]; then
         fail="설치 유닛을 읽을 수 없음: $unit_src"
     elif ! step_out=$(install -m 0644 -- "$unit_src" "$unit_dir/$unit_name" 2>&1); then
         fail="유닛 설치 실패: $step_out"
     elif ! step_out=$(systemctl daemon-reload 2>&1); then
         fail="daemon-reload 실패: $step_out"
-    elif ! step_out=$(systemctl enable --now "$unit_name" 2>&1); then
-        fail="enable --now 실패: $step_out"
+    elif ! step_out=$(systemctl enable "$unit_name" 2>&1); then
+        fail="enable 실패: $step_out"
+    elif ! step_out=$(systemctl restart "$unit_name" 2>&1); then
+        fail="restart 실패: $step_out"
     fi
     if [[ -n $fail ]]; then
         write_result 24_persistence error "$orig_body"$'\n\n'"$action$fail" "raw/24_persistence.log"
