@@ -164,7 +164,7 @@ Add `--burning PROFILE` to select a profile explicitly.
 | `--burn-seconds N` | Duration of the load. The default is 3,600 seconds. For a short trial, set `--burn-seconds 30`. |
 | `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the full or staged software inspection. |
 | `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. Furiosa RNGD and Tenstorrent tests use all detected chips. |
-| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 75 and the allowed range is 1 to 75. |
+| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 85 and the allowed range is 1 to 95. |
 | `--cpu-temp-limit N` | CPU burn-in stop temperature in °C. The default is 105 and the allowed range is 1 to 105. |
 | `--dimm-temp-limit N` | DIMM (RAM) burn-in stop temperature in °C, read from the BMC. The default is 85 and the allowed range is 1 to 95. |
 | `--memory-mib N` | Amount of memory to allocate to the RAM test, in MiB. The default is automatic and adjusts to available memory. |

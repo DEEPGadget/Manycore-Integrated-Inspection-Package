@@ -155,7 +155,7 @@ accel_pcie_link() {
 
 # 버닝 온도 한계: 장치 공통 상한(gpu_temp_limit, 초기검수 70)
 accel_temp_limit() {
-    local limit=${gpu_temp_limit:-75}
+    local limit=${gpu_temp_limit:-85}
     if (( ${burn_phase_only:-0} )) && (( limit > 70 )); then limit=70; fi
     printf '%s\n' "$limit"
 }

@@ -238,7 +238,7 @@ hw_monitor() {
     accelerators=$(detect_accelerators 2>/dev/null) || accelerators=
     vendors=$(accel_present | tr '\n' ' ')
     vendors=${vendors% }
-    burn_phase_only=0 gpu_temp_limit=${gpu_temp_limit:-75}
+    burn_phase_only=0 gpu_temp_limit=${gpu_temp_limit:-85}
     accel_limit=$(accel_temp_limit)
     local link_vendor link_addr
     while IFS=$'\t' read -r link_vendor link_addr; do

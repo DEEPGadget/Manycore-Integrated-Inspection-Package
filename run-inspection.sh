@@ -65,7 +65,7 @@ usage() {
                           cpu-only: CPU·RAM 부하, NCCL 생략
                           off: 버닝만 생략 (조건을 충족하면 NCCL은 별도로 실행)
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
-  --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~75°C (기본 75°C)
+  --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~95°C (기본 85°C)
   --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
   --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~95°C (기본 85°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
@@ -95,7 +95,7 @@ setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
-gpu_temp_limit=75 cpu_temp_limit=105 dimm_temp_limit=85
+gpu_temp_limit=85 cpu_temp_limit=105 dimm_temp_limit=85
 idle_seconds=60
 burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
 if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
@@ -360,8 +360,8 @@ validate_inspection_options() {
         die '--memory-mib에는 양수를 지정하세요.'
     [[ $burn_gpus == all || $burn_gpus =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]] ||
         die '--gpus에는 all 또는 쉼표로 구분한 GPU 번호를 지정하세요. 예: --gpus 0,2'
-    [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 75 )) ||
-        die '--gpu-temp-limit은 1~75 사이의 정수로 지정하세요.'
+    [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 95 )) ||
+        die '--gpu-temp-limit은 1~95 사이의 정수로 지정하세요.'
     [[ $cpu_temp_limit =~ ^[1-9][0-9]{0,2}$ ]] && (( cpu_temp_limit <= 105 )) ||
         die '--cpu-temp-limit은 1~105 사이의 정수로 지정하세요.'
     [[ $dimm_temp_limit =~ ^[1-9][0-9]?$ ]] && (( dimm_temp_limit <= 95 )) ||
