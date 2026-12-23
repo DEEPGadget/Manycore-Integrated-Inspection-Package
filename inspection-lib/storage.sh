@@ -32,6 +32,29 @@ ensure_manycore_output_dir() {
     as_manycore_operator mkdir -p -- "$path"
 }
 
+# mktemp deliberately creates 0600; change only the newly created log, as its owner.
+make_manycore_log_file() {
+    local file
+    file=$(as_manycore_operator mktemp -- "$1") || return
+    if ! as_manycore_operator chmod 0664 -- "$file"; then
+        as_manycore_operator rm -f -- "$file" || :
+        return 1
+    fi
+    printf '%s\n' "$file"
+}
+
+# Do not change run state, archives, directories, symlinks or external hard links.
+set_manycore_log_modes() {
+    local directory=$1 group=${2:-}
+    local -a set_group=()
+    if [[ -n $group ]]; then set_group=(-execdir chgrp --no-dereference -- "$group" '{}' +); fi
+    find -P "$directory" -xdev \
+        \( -type d -name '.*' -prune \) -o \
+        \( -type f ! -name '.*' -links 1 \
+            \( -name '*.log' -o -name '*.log.gz' -o -name '*.stdout' -o -name '*.stderr' \) \
+            "${set_group[@]}" -execdir chmod 0664 -- '{}' + \)
+}
+
 own_manycore_artifact() {
     if [[ -n ${manycore_operator:-} ]]; then
         chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" "$@"

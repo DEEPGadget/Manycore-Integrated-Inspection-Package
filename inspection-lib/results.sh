@@ -126,13 +126,18 @@ init_results() {
 }
 
 publish_manycore_result() {
-    [[ -n ${manycore_operator:-} ]] || return 0
-    check_root_path "$run_dir" || return 1
-    # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
-    find -P "$run_dir" -xdev \
-        \( -type d -name '.*' -prune \) -o \
-        \( -type f ! -name '.*' ! -name manifest.json \
-            -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \)
+    local rc=0
+    check_result_path "$run_dir" || return 1
+    if [[ -n ${manycore_operator:-} ]]; then
+        # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
+        find -P "$run_dir" -xdev \
+            \( -type d -name '.*' -prune \) -o \
+            \( -type f ! -name '.*' ! -name manifest.json -links 1 \
+                -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \) || rc=1
+    fi
+    set_manycore_log_modes "$run_dir" "${result_group:-}" || rc=1
+    if (( rc )); then printf '검수 결과 소유권 또는 로그 권한 적용 실패: %s\n' "$run_dir" >&2; fi
+    return "$rc"
 }
 
 announce() { jq -cn --arg manifest "$manifest" '{manifest:$manifest}'; }

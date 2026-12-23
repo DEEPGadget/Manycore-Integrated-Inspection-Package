@@ -86,7 +86,7 @@ collect_inspection_diagnostics() (
     if (( include_dmesg )); then
         printf '커널 로그 수집 · dmesg -T\n' >&2
         if dmesg -T > "$stage/dmesg.log"; then
-            if ! own_manycore_artifact "$stage/dmesg.log" ||
+            if ! chmod 0664 -- "$stage/dmesg.log" || ! own_manycore_artifact "$stage/dmesg.log" ||
                 ! mv -fT -- "$stage/dmesg.log" "$destination/dmesg.log"; then status=2; fi
         else
             status=2
@@ -102,8 +102,9 @@ collect_inspection_diagnostics() (
             printf '%s 진단 수집 실패\n' "$label" >&2
             status=2
         fi
+        set_manycore_log_modes "$stage/$vendor" || status=2
         for file in "$stage/$vendor"/*; do
-            [[ -f $file ]] || continue
+            [[ -f $file && ! -L $file ]] || continue
             if own_manycore_artifact "$file" && mv -fT -- "$file" "$destination/${file##*/}"; then
                 printf '%s\n' "${file##*/}" >> "$destination/.diagnostic-files"
             else
@@ -299,7 +300,8 @@ run_initial_inspection() {
     rm -f -- "$initial_result_dir/.diagnostic-files"
     exec {diagnostics_lock}>&-
     local pcie_log pcie_summary
-    pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1)
+    # A diagnostics-only run legitimately has no burn-in PCIe log.
+    pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1) || :
     if [[ -n $pcie_log ]] && pcie_summary=$(initial_pcie_summary "$pcie_log") && [[ $(wc -l <<< "$pcie_summary") -gt 1 ]]; then
         printf '%s\n' "$pcie_summary" | format_report_log | align_report_tables | as_manycore_operator tee -- "$initial_result_dir/pcie-link.txt" >/dev/null || :
         printf '\nPCIe 링크 (버닝 중 측정)\n' >&2
