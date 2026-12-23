@@ -155,6 +155,7 @@ write_result() {
     stamp=$(timestamp)
     {
         printf '검수 시작 시각: %s\n' "$run_started_at"
+        printf '로그 수집 시각: %s\n' "$stamp"
         if [[ $os_context == test-ssd ]] || is_test_ssd_host "$host"; then
             printf '환경: 테스트 SSD (test-ssd)\n'
         fi
