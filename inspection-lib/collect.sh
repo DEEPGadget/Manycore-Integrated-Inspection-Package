@@ -340,7 +340,7 @@ collect_baseline() {
         write_result 08_gpu not_collected '지원되는 PCI 가속기가 감지되지 않았습니다.'
     fi
     capture 09_infiniband rdma_view 30 rdma link show
-    raid 11_raid_status /call/vall show
+    raid 11_raid_status /c0 show
     pcie '부하 시험 전' 1
     capture 13_network network_view 30 ip -j address show
     collect_inspection_usb "${excluded_disks[@]}"

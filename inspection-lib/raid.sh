@@ -25,7 +25,7 @@ raid_cli() {
     if (( $# > 1 )); then printf '%s\n' "$usage" >&2; return 2; fi
     case "$operation" in
         -h|--help) printf '%s\n' "$usage" "StorCLI: $storcli64_path (읽기 전용 조회)"; return 0 ;;
-        status) args=(/call/vall show) ;;
+        status) args=(/c0 show) ;;
         controllers) args=(show) ;;
         disks) args=(/call/eall/sall show) ;;
         events) args=(/call show events) ;;
