@@ -121,6 +121,7 @@ The manifest records stages, item status, and attachment paths. `inspection-data
 | Burn-in and cooldown | `25_burnin.log` through `28_nccl.log`. Temperature samples under load and at idle are combined into `attachments/burnin-temperatures.csv`. Per-category cooldown CSV files are under `idle-temperatures/`. |
 | Management events and diagnostics | `29_raid_events.log` through `32_log_bundle.log`. Attachments include complete `dmesg.log` and `ipmi-sel.log` snapshots, `log-grabber.tar.gz`, `var-log.tar.gz`, and the NVIDIA bug report where applicable. |
 | OS version and software packages | `33_system_versions.log`, `34_additional_packages.log`, and `attachments/installed-packages.tsv`. |
+| Component serial inventory | `35_component_serials.log` — System, CPU, Mainboard, DIMM, Storage, GPU, and expansion-card serials read from the baseline raw logs during collection. The app import `hw/serials.csv` carries the same rows. CPU serials stay blank unless the vendor exposes them in SMBIOS. |
 | App import | `hardware/hw/serials.csv`, `hardware/hw/inspect.log`, and `hardware/gpu/`. |
 
 Use `cat result/inspection_SN001/software/08_gpu.log` to display the GPU report for a screenshot. Verify the S/N and inspection timestamp. For a test SSD run, check the environment label near the top. Before sharing full diagnostics, confirm which files the recipient needs.

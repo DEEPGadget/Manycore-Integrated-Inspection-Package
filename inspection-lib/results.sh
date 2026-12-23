@@ -18,6 +18,7 @@ declare -A titles=(
     [29_raid_events]="RAID 이벤트" [30_dmesg]="OS Log" [31_sel]="IPMI SEL"
     [32_log_bundle]="전체 로그" [33_system_versions]="OS 및 주요 패키지 버전"
     [34_additional_packages]="서버 추가 설치 패키지"
+    [35_component_serials]="장착 부품 시리얼"
 )
 active=()
 scratch_runs=()

@@ -234,6 +234,7 @@ ls -lh result/inspection_SN001/software/attachments/
 | Temperature measurements before, during, and after load | `attachments/burnin-temperatures.csv`, with one row per timestamp and one column per sensor. A blank cell means that sensor had no reading at that time. |
 | Kernel and management controller events | `30_dmesg.log`, `31_sel.log`, and the complete snapshots `attachments/dmesg.log` and `attachments/ipmi-sel.log` |
 | Diagnostic archives and installed versions | `32_log_bundle.log`, `33_system_versions.log`, `34_additional_packages.log`, and `attachments/` |
+| Component serial inventory | `35_component_serials.log` — one table of System, CPU, Mainboard, DIMM, Storage, GPU, and expansion-card serials collected during baseline inventory. |
 
 Compare the reports against the expected parts and settings. Capture the required BIOS or management interface screens for settings that only appear there. Review diagnostic archives before sharing them because they can contain hostnames, network details, usernames, or package information.
 
