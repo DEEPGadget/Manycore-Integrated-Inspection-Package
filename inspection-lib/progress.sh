@@ -90,3 +90,7 @@ inspection_status() {
         sleep 2
     done
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" status "$@"
+fi

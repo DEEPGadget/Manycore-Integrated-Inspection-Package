@@ -52,7 +52,7 @@ fi
 
 log_dir="$manycore_logs_dir/setup-inspection"
 ensure_manycore_output_dir "$log_dir"
-log_file=$(as_manycore_operator mktemp -- "$log_dir/setup-inspection-$(date +%Y%m%d-%H%M%S)-XXXXXX.log")
+log_file=$(make_manycore_log_file "$log_dir/setup-inspection-$(date +%Y%m%d-%H%M%S)-XXXXXX.log")
 printf 'Setup log: %s\n' "$log_file"
 
 run_stage() {

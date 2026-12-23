@@ -6,7 +6,7 @@ ipmi_sensor_read() {
     local seconds=${1:-30}
     command -v ipmitool >/dev/null || return 127
     if (( EUID == 0 )); then
-        if ! compgen -G '/dev/ipmi*' >/dev/null && [[ -z ${ipmi_modprobe_tried:-} ]]; then
+        if [[ ${MANYCORE_ISOLATED_PACKAGES:-0} != 1 ]] && ! compgen -G '/dev/ipmi*' >/dev/null && [[ -z ${ipmi_modprobe_tried:-} ]]; then
             ipmi_modprobe_tried=1
             modprobe ipmi_devintf 2>/dev/null || :
             modprobe ipmi_si 2>/dev/null || :

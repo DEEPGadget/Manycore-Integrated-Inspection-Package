@@ -18,6 +18,7 @@ declare -A titles=(
     [29_raid_events]="RAID 이벤트" [30_dmesg]="OS Log" [31_sel]="IPMI SEL"
     [32_log_bundle]="전체 로그" [33_system_versions]="OS 및 주요 패키지 버전"
     [34_additional_packages]="서버 추가 설치 패키지"
+    [35_component_serials]="장착 부품 시리얼"
 )
 active=()
 scratch_runs=()
@@ -125,13 +126,18 @@ init_results() {
 }
 
 publish_manycore_result() {
-    [[ -n ${manycore_operator:-} ]] || return 0
-    check_root_path "$run_dir" || return 1
-    # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
-    find -P "$run_dir" -xdev \
-        \( -type d -name '.*' -prune \) -o \
-        \( -type f ! -name '.*' ! -name manifest.json \
-            -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \)
+    local rc=0
+    check_result_path "$run_dir" || return 1
+    if [[ -n ${manycore_operator:-} ]]; then
+        # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
+        find -P "$run_dir" -xdev \
+            \( -type d -name '.*' -prune \) -o \
+            \( -type f ! -name '.*' ! -name manifest.json -links 1 \
+                -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \) || rc=1
+    fi
+    set_manycore_log_modes "$run_dir" "${result_group:-}" || rc=1
+    if (( rc )); then printf '검수 결과 소유권 또는 로그 권한 적용 실패: %s\n' "$run_dir" >&2; fi
+    return "$rc"
 }
 
 announce() { jq -cn --arg manifest "$manifest" '{manifest:$manifest}'; }
@@ -149,6 +155,7 @@ write_result() {
     stamp=$(timestamp)
     {
         printf '검수 시작 시각: %s\n' "$run_started_at"
+        printf '로그 수집 시각: %s\n' "$stamp"
         if [[ $os_context == test-ssd ]] || is_test_ssd_host "$host"; then
             printf '환경: 테스트 SSD (test-ssd)\n'
         fi

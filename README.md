@@ -77,9 +77,9 @@ When it finishes, open `result/inspection_SN001/hardware/`. Compare the inventor
 bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
 ```
 
-The command checks or prepares drivers and tools, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request a specific NVIDIA driver or CUDA version, pass `--driver VERSION` or `--cuda VERSION`.
+The command prepares inspection tools in the checkout, checks existing drivers, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request host installation of a specific NVIDIA driver or CUDA version, pass `--host-setup` with `--driver VERSION` or `--cuda VERSION`.
 
-To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
+To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--host-setup --install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
 
 ### Check a server after an upgrade or repair
 
@@ -153,10 +153,10 @@ Add `--burning PROFILE` to select a profile explicitly.
 
 | Profile | Load |
 | --- | --- |
-| `full` | CPU, RAM, supported accelerators, and eligible NVMe drives. |
-| `no-disk` | CPU, RAM, and supported accelerators. |
-| `gpu-only` | Supported GPUs or NPUs. |
-| `cpu-only` | CPU and RAM. |
+| `full` | CPU, RAM, supported accelerators, and eligible NVMe drives. Default for a new software inspection. |
+| `no-disk` | CPU, RAM, and supported accelerators. Default for `add`, `rma`, and `other` software inspections. |
+| `gpu-only` | Detected NVIDIA, Furiosa RNGD, and Tenstorrent accelerators. On mixed systems, the detected supported vendors can run together. |
+| `cpu-only` | CPU and RAM only. NCCL is skipped. |
 | `off` | Skip burn-in. An eligible software run can still run NCCL to test communication between NVIDIA GPUs. |
 
 | Option | Meaning |
@@ -164,21 +164,21 @@ Add `--burning PROFILE` to select a profile explicitly.
 | `--burn-seconds N` | Duration of the load. The default is 3,600 seconds. For a short trial, set `--burn-seconds 30`. |
 | `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the full or staged software inspection. |
 | `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. Furiosa RNGD and Tenstorrent tests use all detected chips. |
-| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 75 and the allowed range is 1 to 75. |
+| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 85 and the allowed range is 1 to 95. |
 | `--cpu-temp-limit N` | CPU burn-in stop temperature in °C. The default is 105 and the allowed range is 1 to 105. |
 | `--dimm-temp-limit N` | DIMM (RAM) burn-in stop temperature in °C, read from the BMC. The default is 85 and the allowed range is 1 to 95. |
 | `--memory-mib N` | Amount of memory to allocate to the RAM test, in MiB. The default is automatic and adjusts to available memory. |
-| `--fio-profile NAME` | NVMe load profile from `fio-profiles/`: `heat` (default, maximum NVMe heat: sequential 1M writes plus 70% write random 128k, QD32 x 4 jobs each), `mixed` (sequential and random read/write phases in turn), `light` (the previous 1 GiB QD1 load), or `readonly` (no writes: every NVMe namespace, including the root and mounted disks, is read as a raw device and no scratch files are created). Any profile without write jobs runs the same read-only way. A path to your own `.fio` file also works. |
+| `--fio-profile NAME\|FILE` | NVMe load profile for `full`: `heat` (default), `mixed`, `light`, `readonly`, or a custom `.fio` file. The read-only path uses `fio --readonly` and can read raw NVMe devices, including the root and mounted disks, without scratch files. See [fio profiles](fio-profiles/). |
 | `--fio FILE` | fio binary to use. The default is `fio` on `PATH`. |
-| `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. The NCCL test is then skipped. |
+| `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. With either option, NCCL is skipped unless you explicitly supply a test executable with `--nccl FILE`. |
 
-NCCL checks data transfer between NVIDIA GPUs. It requires at least two selected NVIDIA GPUs and is skipped for hardware inspections, `cpu-only`, and accelerator initial inspections. Review `28_nccl.log` for the results or the reason for skipping it.
+NCCL checks data transfer between NVIDIA GPUs. It requires at least two selected NVIDIA GPUs and is skipped for hardware inspections, `cpu-only`, and accelerator initial inspections. When more than eight NVIDIA GPUs are selected, the test is split into topology groups of at most eight GPUs each: the CUDA driver supports at most eight PCIe peer mappings, and a larger single communicator fails with `Cuda failure 711 'peer mapping resources exhausted'`. Review `28_nccl.log` for the results or the reason for skipping it.
 
 For a new server on the `full` profile, the root NVMe is tested with a temporary read/write file. The script uses `/tmp` when it belongs to the root filesystem and is usable. It can also create `/.sw-inspect-fio.*` on the root filesystem. These paths require at least 2 GiB of free space. The `heat` and `mixed` profiles size each temporary file at 20% of free space (1 to 64 GiB) so writes outlast the SLC cache. Unmounted NVMe drives are only read. The test removes its temporary files on completion. `--scratch DIR` limits which other writeable NVMe mount points are eligible.
 
 ## Run an accelerator-only check
 
-The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent, defaults to one hour of accelerator load with a 70°C cutoff, and collects idle temperatures for 60 seconds afterward.
+The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent. By default it runs one hour of accelerator load and then collects idle temperatures for 60 seconds. It uses fixed stop thresholds of **70°C for accelerators, 105°C for the CPU, and 85°C for DIMMs**. The temperature override options above are not supported by `initial`.
 
 If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script (for NVIDIA with a burn-in, CUDA without NCCL). Before a burn-in it also prepares missing burn-in tools (`rngd-burn` for RNGD, TT-Burnin for Tenstorrent, CUDA for NVIDIA), even if the driver was already installed. `--no-burn` skips the burn-in tools.
 
@@ -229,13 +229,14 @@ ls -lh result/inspection_SN001/software/attachments/
 | --- | --- |
 | CPU, RAM, storage, and accelerators | `05_cpu.log`, `06_memory.log`, `07_storage.log`, `08_gpu.log` |
 | Expansion cards, networking, RAID, and PCIe | `09_infiniband.log` through `14_usb.log` |
-| PSU, Gadgetini, BIOS, and operating system settings | `15_psu.log` through `24_persistence.log` |
+| PSU, Gadgetini, BIOS, and operating system settings | `15_psu.log` through `24_persistence.log`. A software inspection that finds persistence mode disabled installs and enables the boot-time persistence service and records the before/after state in `24_persistence.log`. |
 | Load results and GPU communication | `25_burnin.log`, `26_memory_test.log`, `27_disk_test.log`, `28_nccl.log` |
 | Temperature measurements before, during, and after load | `attachments/burnin-temperatures.csv`, with one row per timestamp and one column per sensor. A blank cell means that sensor had no reading at that time. |
 | Kernel and management controller events | `30_dmesg.log`, `31_sel.log`, and the complete snapshots `attachments/dmesg.log` and `attachments/ipmi-sel.log` |
 | Diagnostic archives and installed versions | `32_log_bundle.log`, `33_system_versions.log`, `34_additional_packages.log`, and `attachments/` |
+| Component serial inventory | `35_component_serials.log` — system and component inventory, with serials where available. Expansion cards are listed by PCI address and model. |
 
-Compare the reports against the expected parts and settings. Capture the required BIOS or management interface screens for settings that only appear there. Review diagnostic archives before sharing them because they can contain hostnames, network details, usernames, or package information.
+Compare the reports against the expected parts and settings. Execution logs and exported inspection logs use `0664`; result directory permissions still control access. Capture the required BIOS or management interface screens for settings that only appear there. Review diagnostic archives before sharing them because they can contain hostnames, network details, usernames, or package information.
 
 The stage `ready_for_review` means the reports are available. The individual item statuses and your evidence review determine whether the inspection passes. To list items that reported an error or were skipped, run the following command.
 
@@ -261,15 +262,27 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 - To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
 - Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
+- A new software `start` (x86-64 Ubuntu or Rocky Linux 9) installs inspection tools under checkout-local `.tmp/isolated-root/` by default; `--isolate-packages` explicitly selects this path. It uses existing host drivers and does not install CUDA, drivers, or vendor burn-in packages. NVIDIA burn-in reuses a prepared `gadget-burn` or builds it with the existing CUDA compiler and build tools. If it cannot prepare NVIDIA burn-in, it records the reason without blocking other load targets. Use `--host-setup` to explicitly select the older host installation workflow. See the [isolation design](docs/inspection-tool-isolation.md) for details.
 - Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
 
-## Mock tests
+## Standalone inspection commands
 
-Developers can run the scripted mock suite on a machine with Docker. The suite checks argument handling, branches, and output files with simulated hardware tools.
+Use `bash <script>` to run a module directly, or use the matching `run-inspection.sh` command. Both paths use the same workflow.
 
-```bash
-docker build -t manycore-inspection-test -f Dockerfile.test .
-docker run --rm --mount "type=bind,source=$PWD,target=/work,readonly" manycore-inspection-test
-```
+| Operation | Standalone script | Integrated command |
+| --- | --- | --- |
+| Full inspection | `inspection-lib/workflow.sh` | `start` |
+| Resume after reboot | `inspection-lib/workflow.sh resume` | `resume` |
+| Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `prepare-tools` |
+| Initial accelerator inspection | `inspection-lib/initial-inspection.sh` | `initial` |
+| Host preparation | `inspection-lib/setup.sh` | `step prepare` |
+| Hardware inventory | `inspection-lib/collect.sh` | `step baseline` |
+| Burn-in and communication tests | `inspection-lib/stress-tests.sh` | `step tests` |
+| Final diagnostic archive | `inspection-lib/log-bundle.sh` | `step logs` |
+| Status | `inspection-lib/progress.sh` | `status` |
+| Live hardware monitor | `inspection-lib/burn-dashboard.sh` | `monitor` |
+| Read-only MegaRAID status (`status`, `controllers`, `disks`, `events`) | `inspection-lib/raid.sh` | `raid` |
 
-Use a test server to verify kernel driver loading, physical sensor readings, firmware behavior, and actual burn-in.
+The runtime helper libraries in `inspection-lib/` support these operations; only the entry points above are standalone commands.
+
+On Ubuntu, the first isolated preparation downloads Ubuntu Base once into `.tmp/isolated-root/cache/`. Later runs verify and reuse that archive while creating a fresh run directory. If the archive is corrupt, preparation downloads and verifies a replacement. APT still needs access to package repositories. Rocky Linux does not use an Ubuntu Base archive.

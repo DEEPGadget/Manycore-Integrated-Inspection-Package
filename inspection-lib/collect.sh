@@ -19,6 +19,75 @@ pcie_gpu_view() {
         END {if (!rows) exit 1}'
 }
 persistence_view() { printf 'GPU | Persistence Mode\n'; csv_view; }
+# software 검수에서 persistence mode가 비활성이면 부팅 시 nvidia-smi -pm 1을 자동 적용하는
+# 유닛(setup/nvidia-persistence.service)을 설치·활성화한다. nvidia-persistenced가 간혹
+# 동작하지 않는 장비 대비가 목적이고, 호스트를 바꾸는 동작이라 software 검수이며 수집
+# 모드가 아닐 때만 시도한다. 조치 전·후 상태와 실패 사유는 24_persistence 항목에 남는다.
+# 인자: $1 유닛 설치 디렉터리(기본 /etc/systemd/system — 검증용 재지정 가능).
+remediate_nvidia_persistence() {
+    local unit_dir=${1:-/etc/systemd/system}
+    local raw=$run_dir/raw/24_persistence.log
+    local unit_src=$script_dir/setup/nvidia-persistence.service
+    local unit_name=nvidia-persistence.service
+    local idx pstate total=0 enabled=0 disabled=0 na=0
+    local orig_body action fail= step_out post_csv post_view post status=collected
+    [[ -s $raw ]] || return 0
+    while IFS=',' read -r idx pstate; do
+        pstate=${pstate//[[:space:]]/}
+        [[ -n $idx ]] || continue
+        total=$(( total + 1 ))
+        case $pstate in
+            Enabled) enabled=$(( enabled + 1 )) ;;
+            Disabled) disabled=$(( disabled + 1 )) ;;
+            *) na=$(( na + 1 )) ;;
+        esac
+    done < "$raw"
+    (( disabled > 0 )) || return 0
+    orig_body=$(printf 'GPU | Persistence Mode\n'; csv_view < "$raw") || orig_body='원본 상태 확인 불가'
+    [[ $inspection_type == software ]] || return 0
+    [[ $mode != collect ]] || return 0
+    if (( EUID != 0 )) || ! command -v systemctl >/dev/null 2>&1; then
+        write_result 24_persistence collected \
+            "$orig_body"$'\n\n자동 조치 생략: 관리자 권한 또는 systemctl 없음' "raw/24_persistence.log"
+        return 0
+    fi
+    printf 'persistence mode 비활성 %s장 · 부팅 자동 적용 유닛 설치\n' "$disabled" >&2
+    action=$'\n자동 조치 (software 검수):\n'
+    action+="persistence mode 비활성 GPU ${disabled}장 감지 (전체 ${total}장)"$'\n'
+    if (( na > 0 )); then action+="미지원(N/A) ${na}장은 조치 대상 제외"$'\n'; fi
+    action+="$unit_src를 $unit_dir/$unit_name에 설치"$'\n'
+    action+="systemctl daemon-reload · enable (부팅 자동 적용) · restart (즉시 재적용)"$'\n'
+    # RemainAfterExit=yes 유닛은 이미 active (exited)면 start로 재실행되지 않는다.
+    if [[ ! -r $unit_src ]]; then
+        fail="설치 유닛을 읽을 수 없음: $unit_src"
+    elif ! step_out=$(install -m 0644 -- "$unit_src" "$unit_dir/$unit_name" 2>&1); then
+        fail="유닛 설치 실패: $step_out"
+    elif ! step_out=$(systemctl daemon-reload 2>&1); then
+        fail="daemon-reload 실패: $step_out"
+    elif ! step_out=$(systemctl enable "$unit_name" 2>&1); then
+        fail="enable 실패: $step_out"
+    elif ! step_out=$(systemctl restart "$unit_name" 2>&1); then
+        fail="restart 실패: $step_out"
+    fi
+    if [[ -n $fail ]]; then
+        write_result 24_persistence error "$orig_body"$'\n\n'"$action$fail" "raw/24_persistence.log"
+        printf 'persistence 자동 조치 실패: %s\n' "$fail" >&2
+        return 0
+    fi
+    if post_csv=$(timeout -k 5 30 nvidia-smi --query-gpu=index,persistence_mode --format=csv,noheader,nounits 2>&1); then
+        post_view=$(csv_view <<< "$post_csv")
+        post=$'\n조치 후 상태:\nGPU | Persistence Mode\n'"$post_view"
+        if grep -q 'Disabled' <<< "$post_view"; then
+            status=error
+            action+=$'조치 후에도 비활성 GPU 있음 · 드라이버·장비 상태 확인 필요\n'
+        fi
+    else
+        status=error
+        post=$'\n조치 후 상태 재조회 실패: '"$post_csv"
+    fi
+    write_result 24_persistence "$status" "$orig_body"$'\n'"$action$post" "raw/24_persistence.log"
+    return 0
+}
 memory_view() {
     awk -F': ' '
       function row() { if (size!="" && size!="No Module Installed" && size!="0 MB") {
@@ -140,19 +209,7 @@ acs_view() {
 units_view() {
     awk 'BEGIN {RS=""; FS="\n"} { for(i=1;i<=NF;i++) printf "%s%s", $i,(i<NF ? " | " : "\n") }'
 }
-raid_view() {
-    awk 'tolower($0) ~ /^[[:space:]]*status[[:space:]]*=[[:space:]]*failure/ {failed=1}
-         NF {print} END {if (failed) exit 1}'
-}
-raid() {
-    local id=$1 tool
-    shift
-    if tool=$(command -v storcli64 || command -v storcli); then
-        capture "$id" raid_view 45 "$tool" "$@"
-    else
-        write_result "$id" not_collected 'StorCLI를 찾을 수 없습니다. RAID 장착 여부를 확인하세요.'
-    fi
-}
+
 pcie_device_view() {
     LC_ALL=C awk -v shown_addresses="$1" -v excluded_media="${2:-}" \
         -v scope="${3:-software}" -v onboard_addresses="${4:-}" -v view="${5:-links}" '
@@ -352,7 +409,7 @@ collect_baseline() {
         write_result 08_gpu not_collected '지원되는 PCI 가속기가 감지되지 않았습니다.'
     fi
     capture 09_infiniband rdma_view 30 rdma link show
-    raid 11_raid_status /call/vall show
+    raid 11_raid_status /c0 show
     pcie '부하 시험 전' 1
     capture 13_network network_view 30 ip -j address show
     collect_inspection_usb "${excluded_disks[@]}"
@@ -387,6 +444,7 @@ collect_baseline() {
     fi
     if has_accelerator nvidia; then
         gpu_capture 24_persistence persistence_view index,persistence_mode
+        remediate_nvidia_persistence
     else
         write_result 24_persistence not_collected 'NVIDIA GPU 미장착'
     fi

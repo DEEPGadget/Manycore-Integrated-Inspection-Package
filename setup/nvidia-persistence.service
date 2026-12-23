@@ -1,0 +1,13 @@
+[Unit]
+Description=NVIDIA persistence mode (nvidia-smi -pm 1) at boot
+After=systemd-modules-load.service
+Wants=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 드라이버 모듈 로드 직후 nvidia-smi 레이스 대응: 2초 간격 최대 15회(30초) 재시도
+ExecStart=/bin/sh -c 'for i in $(seq 1 15); do /usr/bin/nvidia-smi -pm 1 && exit 0; sleep 2; done; echo "nvidia-smi -pm 1 failed: driver not ready after 30s" >&2; exit 1'
+
+[Install]
+WantedBy=multi-user.target

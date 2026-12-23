@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/raid.sh"
 
 version_row() {
     local label=$1 missing=$2 output first_line
@@ -77,8 +78,4 @@ package_row 'NCCL' libnccl2 libnccl
 package_row 'Furiosa SMI' furiosa-smi
 package_row 'Tenstorrent SMI' tt-smi
 
-if command -v storcli64 >/dev/null; then
-    version_row 'StorCLI' '' storcli64 -v
-else
-    version_row 'StorCLI' '' storcli -v
-fi
+if storcli_available; then version_row 'StorCLI' '' "$storcli64_path" -v; fi

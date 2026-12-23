@@ -37,7 +37,9 @@ The integrated command accepts `--driver` and `--cuda`. The standalone [NVIDIA i
 
 The NVIDIA burner builds from `build/projects/gadget-burn/` using `make clean` and `make`. A lock protects the shared build while it is in use. Check `raw/build-gadget-burn.log` for build failures. The burn-in summary takes GPU peaks from both the temperature monitor and the burner CSV. The original formatted terminal stream, including control characters, is in `burnin/burn.terminal.log`. The cleaned stream is in `burnin/burn.log`.
 
-NCCL needs at least two selected NVIDIA GPUs. The tool compares default settings with a request to enable GPU peer-to-peer communication in `28_nccl.log`. Builds of `all_reduce_perf` are cached under `build/nccl-tests/cuda-<version>/` by the exact CUDA compiler and installed NCCL package versions. With an existing driver setup, the inspection can reuse that cache or build from installed CUDA and NCCL packages. For ADD and RMA, the burn-in can proceed if NCCL preparation fails. Review the NCCL item separately.
+NCCL needs at least two selected NVIDIA GPUs. When more than eight NVIDIA GPUs are selected, the test runs in topology groups of at most eight GPUs each — GPUs in the same PCIe/NVLink domain (no `SYS` separation) are grouped together and evenly split when a domain exceeds eight. The CUDA driver supports at most eight PCIe peer mappings, so a larger single communicator fails with `Cuda failure 711 'peer mapping resources exhausted'` (NVIDIA/nccl#1874). If `nvidia-smi topo -m` cannot be read, the selection is split evenly in order and the report states so; GPUs isolated by `SYS` from every other selected GPU are excluded from grouping and recorded in the report. The tool compares default settings with a request to enable GPU peer-to-peer communication in `28_nccl.log`. Builds of `all_reduce_perf` are cached under `build/nccl-tests/cuda-<version>/` by the exact CUDA compiler and installed NCCL package versions. With an existing driver setup, the inspection can reuse that cache or build from installed CUDA and NCCL packages. For ADD and RMA, the burn-in can proceed if NCCL preparation fails. Review the NCCL item separately.
+
+Software inspections also watch NVIDIA persistence mode (`24_persistence`). When any GPU reports it disabled, the inspection installs `setup/nvidia-persistence.service` into `/etc/systemd/system` and enables it for the next boot. It then restarts the unit to run `nvidia-smi -pm 1` immediately, even when systemd still marks it `active (exited)`. The inspection records the before/after state and any failure in `24_persistence.log`. This compensates for `nvidia-persistenced` occasionally not applying persistence mode. Hardware inspections and collection-mode runs never modify the host; without root or systemctl the skipped action is recorded in the item.
 
 ### Furiosa RNGD
 
@@ -62,7 +64,7 @@ sudo bash setup/update-tt-firmware.sh --apply --version 19.6.0
 ### Docker, StorCLI, and Gadgetini
 
 - Docker is opt-in through `--install-docker`. On NVIDIA hosts this also configures NVIDIA Container Toolkit for Docker. The container CUDA version comes from the image tag and must be supported by the host NVIDIA driver. The standalone [Docker installer](../setup/install-docker.sh) can be run when Docker is needed separately.
-- The setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Supply a controller-specific vendor package when required.
+- The setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Use a controller-specific vendor package if needed; it must provide `/opt/MegaRAID/storcli/storcli64`. Inspection and version collection use only this path and do not search `PATH`.
 - In a new software `step prepare`, Gadgetini installation is limited to serial numbers beginning with `DG5` through `DG9`. Its installer clones the current source. When the USB link is available, setup checks the error-priority journal for its two services during startup and records the result. Without the link, setup reports that Gadgetini is waiting for it.
 
 ```bash
@@ -121,6 +123,7 @@ The manifest records stages, item status, and attachment paths. `inspection-data
 | Burn-in and cooldown | `25_burnin.log` through `28_nccl.log`. Temperature samples under load and at idle are combined into `attachments/burnin-temperatures.csv`. Per-category cooldown CSV files are under `idle-temperatures/`. |
 | Management events and diagnostics | `29_raid_events.log` through `32_log_bundle.log`. Attachments include complete `dmesg.log` and `ipmi-sel.log` snapshots, `log-grabber.tar.gz`, `var-log.tar.gz`, and the NVIDIA bug report where applicable. |
 | OS version and software packages | `33_system_versions.log`, `34_additional_packages.log`, and `attachments/installed-packages.tsv`. |
+| Component serial inventory | `35_component_serials.log` — system S/N and component inventory. Serial numbers appear where the device or firmware exposes them; expansion cards are listed by PCI address and model. The app import `hw/serials.csv` reuses the component inventory. |
 | App import | `hardware/hw/serials.csv`, `hardware/hw/inspect.log`, and `hardware/gpu/`. |
 
 Use `cat result/inspection_SN001/software/08_gpu.log` to display the GPU report for a screenshot. Verify the S/N and inspection timestamp. For a test SSD run, check the environment label near the top. Before sharing full diagnostics, confirm which files the recipient needs.

@@ -21,7 +21,7 @@ run_with_execution_log() {
         fi
     done
     stamp=$(date +%Y%m%d_%H%M%S)
-    if ! log_file=$(as_manycore_operator mktemp -- "$log_dir/$base/${stamp}_XXXXXXXX.log"); then
+    if ! log_file=$(make_manycore_log_file "$log_dir/$base/${stamp}_XXXXXXXX.log"); then
         printf '실행 로그를 만들 수 없습니다. %s\n' "$log_dir/$base" >&2
         return 0
     fi

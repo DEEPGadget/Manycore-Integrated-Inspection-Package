@@ -75,15 +75,55 @@ inspection_component_rows() {
     if [[ -s $run_dir/raw/data-gpus.csv ]]; then
         awk -F ',[[:space:]]*' -v OFS='\t' '$1 ~ /^[0-9]+$/ && NF==12 {print "GPU",$5,$2,$3,""}' "$run_dir/raw/data-gpus.csv"
     fi
-    if [[ -s $run_dir/10_other_pci.log ]]; then
+    # raw/10_other_pci.log는 lspci 원문이다. 표는 기존 제외 규칙을 적용한 보고서에서 읽는다.
+    path="$run_dir/10_other_pci.log"
+    if [[ -s $path ]]; then
         awk -F '[[:blank:]]+[|][[:blank:]]+' -v OFS='\t' '
             {sub(/[[:blank:]]+$/,"",$1); sub(/^[[:blank:]]+/,"",$3)}
             $1=="PCIe 스위치" {print "PCIe",$2,$3,"",""}
             $1=="InfiniBand" {print "InfiniBand",$2,$3,"",""}
             $1=="RDMA NIC" {print "NIC",$2,$3,"",""}
             $1=="RAID" {print "RAID",$2,$3,"",""}
-            $1=="SAS HBA" {print "HBA",$2,$3,"",""}' "$run_dir/10_other_pci.log"
+            $1=="SAS HBA" {print "HBA",$2,$3,"",""}' "$path"
     fi
+}
+
+# 장착 부품 시리얼을 한 항목(35_component_serials)으로 모은다. 확장카드는 기존 PCIe
+# 보고서에서 모델과 주소를 읽는다. 앱 export(hw/serials.csv)와 같은 행 소스를 쓰고,
+# CPU 시리얼은 펌웨어가 SMBIOS에 제공할 때만 채운다. 원본 결측은 결과 상태에 남긴다.
+collect_component_serials() {
+    local raw=raw/35_component_serials.log rows missing= status=collected table
+    rows=$(inspection_component_rows) || rows=
+    [[ -s $run_dir/raw/data-board-cpu.log ]] || missing+='CPU·메인보드(data-board-cpu.log 없음) '
+    [[ -s $run_dir/raw/06_memory.log ]] || missing+='DIMM(06_memory.log 없음) '
+    [[ -s $run_dir/raw/07_storage.log ]] || missing+='Storage(07_storage.log 없음) '
+    if has_accelerator nvidia && [[ ! -s $run_dir/raw/data-gpus.csv ]]; then
+        missing+='GPU(data-gpus.csv 없음) '
+    fi
+    if [[ -z $rows ]]; then
+        write_result 35_component_serials error "부품 시리얼을 읽을 원본 로그가 없습니다.${missing:+ · 결측: ${missing% }}"
+        return 0
+    fi
+    table=$(
+        printf '카테고리 | 위치 | 부품 | 시리얼 | 비고\n'
+        if [[ -n $serial && $serial != unknown ]]; then
+            printf 'System | - | 검수 S/N | %s | 실행 매니페스트\n' "$serial"
+        else
+            printf 'System | - | 검수 S/N | - | 매니페스트 S/N 확인 필요\n'
+        fi
+        # 행의 빈 시리얼 필드는 탭 압축이 없는 awk로 렌더링한다 (bash read면 다음 열이 밀린다)
+        printf '%s\n' "$rows" | awk -F '\t' 'NF {printf "%s | %s | %s | %s | %s\n", $1, ($2==""?"-":$2), $3, ($4==""?"-":$4), $5}'
+        printf '\n비고: CPU 시리얼은 펌웨어가 SMBIOS를 통해 제공하는 경우에만 표시됩니다.\n'
+        if [[ -n $missing ]]; then
+            printf '결측 원본: %s\n' "${missing% }"
+        fi
+    )
+    printf '%s\n' "$table" > "$run_dir/$raw"
+    if [[ -n $missing ]]; then
+        status=error
+    fi
+    write_result 35_component_serials "$status" "$table" "$raw"
+    return 0
 }
 
 inspection_sections() {

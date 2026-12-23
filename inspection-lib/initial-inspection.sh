@@ -86,7 +86,7 @@ collect_inspection_diagnostics() (
     if (( include_dmesg )); then
         printf '커널 로그 수집 · dmesg -T\n' >&2
         if dmesg -T > "$stage/dmesg.log"; then
-            if ! own_manycore_artifact "$stage/dmesg.log" ||
+            if ! chmod 0664 -- "$stage/dmesg.log" || ! own_manycore_artifact "$stage/dmesg.log" ||
                 ! mv -fT -- "$stage/dmesg.log" "$destination/dmesg.log"; then status=2; fi
         else
             status=2
@@ -102,8 +102,9 @@ collect_inspection_diagnostics() (
             printf '%s 진단 수집 실패\n' "$label" >&2
             status=2
         fi
+        set_manycore_log_modes "$stage/$vendor" || status=2
         for file in "$stage/$vendor"/*; do
-            [[ -f $file ]] || continue
+            [[ -f $file && ! -L $file ]] || continue
             if own_manycore_artifact "$file" && mv -fT -- "$file" "$destination/${file##*/}"; then
                 printf '%s\n' "${file##*/}" >> "$destination/.diagnostic-files"
             else
@@ -191,7 +192,7 @@ initial_inspection_usage() {
   드라이버가 없으면 자동 설치합니다 (NVIDIA는 버닝 시 CUDA 포함). 설치 후 장치가 잡히지 않으면
   재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
   버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
-  가속기가 70°C에 도달하면 버닝을 중단합니다.
+  온도 한계: 가속기 70°C · CPU 105°C · DIMM 85°C. 초기검수에서는 온도 옵션을 따로 받지 않습니다.
   결과   result/initial/YYYY-MM-DD/HHMMSS_나노초/
   진단   serial.txt, pcie-link.txt (버닝 중 PCIe 세대·폭), dmesg.log, 장치별 정보 로그, 어댑터별 진단(NVIDIA 버그 리포트 등)
 EOF
@@ -299,7 +300,8 @@ run_initial_inspection() {
     rm -f -- "$initial_result_dir/.diagnostic-files"
     exec {diagnostics_lock}>&-
     local pcie_log pcie_summary
-    pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1)
+    # A diagnostics-only run legitimately has no burn-in PCIe log.
+    pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1) || :
     if [[ -n $pcie_log ]] && pcie_summary=$(initial_pcie_summary "$pcie_log") && [[ $(wc -l <<< "$pcie_summary") -gt 1 ]]; then
         printf '%s\n' "$pcie_summary" | format_report_log | align_report_tables | as_manycore_operator tee -- "$initial_result_dir/pcie-link.txt" >/dev/null || :
         printf '\nPCIe 링크 (버닝 중 측정)\n' >&2
@@ -313,3 +315,7 @@ run_initial_inspection() {
     if (( burn_rc )); then return "$burn_rc"; fi
     return "$diagnostics_rc"
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" initial "$@"
+fi

@@ -2,6 +2,7 @@
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
+source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/raid.sh"
 
 usage() {
     printf 'Usage: sudo bash setup/install-storcli.sh [--if-detected] [--package FILE]\n'
@@ -40,18 +41,8 @@ if (( if_detected )); then
     fi
 fi
 
-find_storcli() {
-    local candidate
-    command -v storcli64 || command -v storcli || {
-        for candidate in /opt/MegaRAID/storcli/storcli64 /opt/MegaRAID/storcli/storcli; do
-            if [[ -x $candidate ]]; then printf '%s\n' "$candidate"; return 0; fi
-        done
-        return 1
-    }
-}
-
-if [[ -z $source_file ]] && tool=$(find_storcli); then
-    printf 'Using installed StorCLI\n'
+if [[ -z $source_file ]] && storcli_available; then
+    printf 'Using installed StorCLI: %s\n' "$storcli64_path"
 else
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
@@ -121,11 +112,7 @@ else
         [[ $metadata =~ ^storcli(64)?[[:space:]](x86_64|noarch)$ ]] || die 'Expected a StorCLI x86_64 RPM package.'
         dnf -y install "$package"
     fi
-    tool=$(find_storcli) || die 'Package installed but StorCLI executable was not found.'
 fi
 
-if ! command -v storcli64 >/dev/null && ! command -v storcli >/dev/null; then
-    install -d -m 0755 /usr/local/sbin
-    ln -sT -- "$tool" /usr/local/sbin/storcli64
-fi
-"$tool" -v
+storcli_available || die "StorCLI executable is missing or not executable: $storcli64_path"
+"$storcli64_path" -v

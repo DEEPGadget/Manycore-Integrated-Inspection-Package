@@ -6,43 +6,207 @@ nccl_view() {
          END {if (!n || wrong) exit 1}'
 }
 
+# NVIDIA GPU가 8장 초과면 단일 컴 municator로 실행할 수 없다 — CUDA 드라이버의 PCIe 피어
+# 매핑 한계가 8개라 8장 초과 시 Cuda failure 711 'peer mapping resources exhausted'로 실패한다
+# (NVIDIA/nccl#1874). 같은 토폴로지(SYS로 끊기지 않는) GPU끼리 8장 이하 그룹으로 나눈다.
+# 결과는 nccl_groups(그룹별 쉼표 구분 GPU 번호)와 nccl_group_note(분할 사유)에 남긴다.
+# 조회·파싱 실패 시 선택 순서대로 균등 분할하고 사유를 note에 남긴다. 2장 이상 그룹을
+# 만들 수 없으면 반환 1.
+nccl_plan_groups() {
+    local topo comps arc all_csv line isolated=
+    local -a selected=() ids=()
+    nccl_groups=()
+    nccl_group_note=
+    if [[ $burn_gpus == all ]]; then
+        local i
+        for (( i=0; i<selected_gpu_count; i++ )); do selected+=("$i"); done
+    else
+        IFS=, read -ra selected <<< "$burn_gpus"
+    fi
+    all_csv=$(IFS=,; echo "${selected[*]}")
+    if ! topo=$(timeout -k 5 30 nvidia-smi topo -m 2>/dev/null); then
+        topo=
+    fi
+    if [[ -z ${topo//[[:space:]]/} ]]; then
+        nccl_group_note='GPU 토폴로지 조회 실패 · 선택 순서대로 8장 이하 균등 분할'
+        _nccl_even_split "$all_csv"
+        return 0
+    fi
+    comps=$(awk -v sel="$all_csv" '
+        function find(a) { while (parent[a] != a) { parent[a] = parent[parent[a]]; a = parent[a] } return a }
+        BEGIN {
+            n = split(sel, selarr, /,/)
+            for (i = 1; i <= n; i++) { is_sel[selarr[i]] = 1; parent[selarr[i]] = selarr[i] }
+        }
+        $1 ~ /^GPU[0-9]+$/ && /GPU[0-9]+[[:space:]]+GPU[0-9]+/ && !hdr {
+            for (f = 1; f <= NF; f++) if ($f ~ /^GPU[0-9]+$/) col[substr($f, 4) + 0] = f
+            hdr = 1
+            next
+        }
+        hdr && $1 ~ /^GPU[0-9]+$/ {
+            r = substr($1, 4) + 0
+            if (!(r in is_sel)) next
+            rows++
+            for (c in col) {
+                if (c == r || !(c in is_sel)) continue
+                if ($(col[c] + 1) ~ /^(NV|PIX|PXB|PHB|NODE|AFF)/) {
+                    # 열 값은 행 라벨 토큰 하나만큼 밀린다: 헤더 필드 번호 + 1이 데이터 열 번호
+                    ra = find(r); rb = find(c)
+                    if (ra != rb) parent[ra] = rb
+                }
+            }
+        }
+        END {
+            if (!hdr) exit 2
+            if (rows != n) exit 1
+            for (i = 1; i <= n; i++) {
+                g = selarr[i]
+                if (seen[g]) continue
+                root = find(g)
+                line = ""
+                for (j = 1; j <= n; j++) {
+                    if (find(selarr[j]) == root) { line = line (line == "" ? "" : ",") selarr[j]; seen[selarr[j]] = 1 }
+                }
+                print line
+            }
+        }
+    ' <<< "$topo")
+    arc=$?
+    if (( arc )) || [[ -z ${comps//[[:space:]]/} ]]; then
+        nccl_group_note='GPU 토폴로지 파싱 실패 · 선택 순서대로 8장 이하 균등 분할'
+        _nccl_even_split "$all_csv"
+        return 0
+    fi
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        IFS=, read -ra ids <<< "$line"
+        if (( ${#ids[@]} == 1 )); then
+            isolated+="${isolated:+,}${ids[0]}"
+        elif (( ${#ids[@]} > 8 )); then
+            _nccl_even_split "$line"
+        else
+            nccl_groups+=("$line")
+        fi
+    done <<< "$comps"
+    if (( ${#nccl_groups[@]} == 0 )); then
+        nccl_group_note="NCCL 그룹(2장 이상·동일 토폴로지)을 만들 수 없음 · 고립 GPU ${isolated:-없음}"
+        return 1
+    fi
+    [[ -n $isolated ]] && nccl_group_note="고립 토폴로지 GPU ${isolated}는 그룹에서 제외"
+    return 0
+}
+
+# 그룹당 GPU 수를 8장 이하로 유지한다: k=ceil(n/8)개로 균등 분할해 nccl_groups에 추가한다.
+_nccl_even_split() {
+    local -a ids=()
+    IFS=, read -ra ids <<< "$1"
+    local n k base extra i start size part
+    # local 선언과 산술식 확정을 한 줄에 두면 확장 시점에 n이 아직 할당되지 않는다 — 분리한다
+    n=${#ids[@]}
+    k=$(( (n + 7) / 8 ))
+    (( k < 1 )) && k=1
+    base=$(( n / k )); extra=$(( n % k ))
+    start=0
+    for (( i=0; i<k; i++ )); do
+        size=$base
+        if (( i < extra )); then size=$(( base + 1 )); fi
+        part=$(IFS=,; echo "${ids[*]:start:size}")
+        nccl_groups+=("$part")
+        start=$(( start + size ))
+    done
+}
+
 collect_nccl_comparison() {
     local raw=raw/28_nccl.log stdout="$run_dir/.nccl.stdout" stderr="$run_dir/.nccl.stderr"
     local profile label rc summary routes report= status=collected
-    local -a settings
+    local group devices group_size gi ng=1 note= block id i
+    local -a settings run_settings gid=() ids=() uu=()
+    local -A gpu_uuid_of=()
     : > "$run_dir/$raw"
+    if (( selected_gpu_count > 8 )); then
+        if ! nccl_plan_groups; then
+            write_result 28_nccl error "$nccl_group_note"
+            return 0
+        fi
+        ng=${#nccl_groups[@]}
+        note=$nccl_group_note
+        if [[ $burn_gpus != all && -n $burn_gpu_uuids ]]; then
+            IFS=, read -ra ids <<< "$burn_gpus"
+            IFS=, read -ra uu <<< "$burn_gpu_uuids"
+            for (( i=0; i<${#ids[@]} && i<${#uu[@]}; i++ )); do gpu_uuid_of[${ids[$i]}]=${uu[$i]}; done
+        fi
+    fi
     for profile in default p2p; do
         settings=(env -u CUDA_VISIBLE_DEVICES -u NCCL_P2P_DISABLE -u NCCL_P2P_LEVEL -u NCCL_DEBUG_FILE
             NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,P2P,SHM,NET)
-        if [[ -n $burn_gpu_uuids ]]; then settings+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
         label='NCCL 기본 설정'
         if [[ $profile == p2p ]]; then
             settings+=(NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL=SYS)
             label='NCCL P2P 활성 요청 (NCCL_P2P_DISABLE=0, NCCL_P2P_LEVEL=SYS)'
         fi
-        printf '%s · GPU %s장 · 대상 %s\n' "$label" "$selected_gpu_count" "$burn_gpus" >&2
-        rc=0
-        run_command_live 600 "$stdout" "$stderr" "${settings[@]}" "$nccl" \
-            -b 128M -e 4G -f 2 -g "$selected_gpu_count" || rc=$?
-        {
-            printf '\n=== %s · 종료 코드 %s ===\n' "$label" "$rc"
-            cat -- "$stdout" "$stderr"
-        } >> "$run_dir/$raw"
-        if ! summary=$(nccl_view < "$stdout") || (( rc )); then
-            status=error
-            summary+=$'\n실행 또는 결과 검증 오류 · 원본 로그 확인'
+        # 계획된 그룹이 하나라도 있으면 (고립 GPU가 제외됐어도) 그룹 기준으로 실행한다.
+        if (( selected_gpu_count <= 8 )); then
+            if [[ -n $burn_gpu_uuids ]]; then settings+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
+            printf '%s · GPU %s장 · 대상 %s\n' "$label" "$selected_gpu_count" "$burn_gpus" >&2
+            rc=0
+            run_command_live 600 "$stdout" "$stderr" "${settings[@]}" "$nccl" \
+                -b 128M -e 4G -f 2 -g "$selected_gpu_count" || rc=$?
+            {
+                printf '\n=== %s · 종료 코드 %s ===\n' "$label" "$rc"
+                cat -- "$stdout" "$stderr"
+            } >> "$run_dir/$raw"
+            if ! summary=$(nccl_view < "$stdout") || (( rc )); then
+                status=error
+                summary+=$'\n실행 또는 결과 검증 오류 · 원본 로그 확인'
+            fi
+    routes=$(awk '
+                match($0,/ via (P2P|SHM|NET)([\/][^[:space:]]*)?/) {
+                    route=substr($0,RSTART+5,RLENGTH-5)
+                    if (!(route in count)) order[++n]=route
+                    count[route]++
+                }
+                END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
+            ' "$stdout" "$stderr")
+            report+="${report:+$'\n\n'}$label · 대상 $burn_gpus · GPU $selected_gpu_count장 · 종료 코드 $rc"
+            report+=$'\n'"실제 통신 경로: ${routes:-확인 가능한 경로 로그 없음}"
+            report+=$'\n'"$summary"
+            continue
         fi
-        routes=$(awk '
-            match($0,/ via (P2P|SHM|NET)([\/][^[:space:]]*)?/) {
-                route=substr($0,RSTART+5,RLENGTH-5)
-                if (!(route in count)) order[++n]=route
-                count[route]++
-            }
-            END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
-        ' "$stdout" "$stderr")
-        report+="${report:+$'\n\n'}$label · 대상 $burn_gpus · GPU $selected_gpu_count장 · 종료 코드 $rc"
-        report+=$'\n'"실제 통신 경로: ${routes:-확인 가능한 경로 로그 없음}"
-        report+=$'\n'"$summary"
+        printf '%s · 선택 GPU %s장 (%s) · 토폴로지 그룹 %s개\n' "$label" "$selected_gpu_count" "$burn_gpus" "$ng" >&2
+        if [[ -n $note ]]; then printf '%s\n' "$note" >&2; fi
+        report+="${report:+$'\n\n'}$label · 선택 GPU $selected_gpu_count장 ($burn_gpus) · 토폴로지 그룹 $ng개${note:+ · $note}"
+        for (( gi=0; gi<ng; gi++ )); do
+            IFS=, read -ra gid <<< "${nccl_groups[$gi]}"
+            devices=
+            for id in "${gid[@]}"; do devices+="${devices:+,}${gpu_uuid_of[$id]:-$id}"; done
+            group_size=${#gid[@]}
+            run_settings=("${settings[@]}" "CUDA_VISIBLE_DEVICES=$devices")
+            printf '[그룹 %s/%s] GPU %s · %s장\n' "$(( gi + 1 ))" "$ng" "$devices" "$group_size" >&2
+            rc=0
+            run_command_live 600 "$stdout" "$stderr" "${run_settings[@]}" "$nccl" \
+                -b 128M -e 4G -f 2 -g "$group_size" || rc=$?
+            {
+                printf '\n=== %s · 그룹 %s/%s · GPU %s · 종료 코드 %s ===\n' \
+                    "$label" "$(( gi + 1 ))" "$ng" "$devices" "$rc"
+                cat -- "$stdout" "$stderr"
+            } >> "$run_dir/$raw"
+            if ! summary=$(nccl_view < "$stdout") || (( rc )); then
+                status=error
+                summary+=$'\n실행 또는 결과 검증 오류 · 원본 로그 확인'
+            fi
+    routes=$(awk '
+                match($0,/ via (P2P|SHM|NET)([\/][^[:space:]]*)?/) {
+                    route=substr($0,RSTART+5,RLENGTH-5)
+                    if (!(route in count)) order[++n]=route
+                    count[route]++
+                }
+                END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
+            ' "$stdout" "$stderr")
+            printf -v block '\n\n[그룹 %s/%s] GPU %s · %s장 · 종료 코드 %s\n실제 통신 경로: %s\n%s' \
+                "$(( gi + 1 ))" "$ng" "$devices" "$group_size" "$rc" \
+                "${routes:-확인 가능한 경로 로그 없음}" "$summary"
+            report+=$block
+        done
     done
     rm -f -- "$stdout" "$stderr"
     write_result 28_nccl "$status" "$report" "$raw"
@@ -321,7 +485,7 @@ run_burnin() {
             n=split(targets, ids, ",")
             for (i=1; i<=n; i++) if (!(ids[i] in safe)) exit 1
         }' "$work/gpu-idle.csv"; then
-        thermal_abort=1
+        idle_check_failed=1
         write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
         if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
         return 0
@@ -754,7 +918,7 @@ publish_burnin_temperatures() (
 )
 
 run_stress_tests() {
-    local thermal_abort=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
+    local thermal_abort=0 idle_check_failed=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
     local -a mem=()
     if (( ! nvme_burn )); then
         if [[ $burning == full ]]; then
@@ -816,6 +980,8 @@ run_stress_tests() {
         write_result 28_nccl not_collected '초기검수는 NCCL 시험 생략'
     elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
+    elif (( idle_check_failed )); then
+        write_result 28_nccl not_collected '버닝 시작 전 유휴 온도 확인 실패로 NCCL을 생략했습니다.'
     elif [[ $burning == cpu-only ]]; then
         write_result 28_nccl not_collected 'cpu-only 프로필에서 NCCL 생략'
     elif ! has_accelerator nvidia; then

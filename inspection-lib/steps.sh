@@ -12,6 +12,7 @@ collect_hardware_step() {
     stage baseline
     collect_baseline
     capture_inspection_data_hardware
+    collect_component_serials
 }
 
 collect_final_logs_step() {
