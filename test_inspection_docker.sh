@@ -14,6 +14,95 @@ saved_option() {
     jq -er --arg option "$2" '. as $args | index($option) as $i | $args[$i+1]' "$1"
 }
 
+# CPU 클럭·쓰로틀링: Intel(열 카운터 있음)과 AMD(카운터 없음)를 가짜 sysfs로 확인한다
+(
+    fake="$base/cpu-fixture" work="$base/cpu-fixture/work"
+    cpus="$fake/sys/devices/system/cpu"
+    mkdir -p "$fake/proc" "$work"
+    export MANYCORE_HWP_SYS="$fake/sys" MANYCORE_HWP_PROC="$fake/proc"
+    source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/hw-panel.sh"
+    # 소켓 2개, 소켓마다 코어 1개·스레드 2개. 같은 소켓의 스레드는 같은 횟수를 보고한다.
+    throttle() { # <소켓0 횟수> <소켓1 횟수> <누적 ms>
+        local n pkg count
+        for n in 0 1 2 3; do
+            pkg=$((n/2)); count=$1; (( pkg == 0 )) || count=$2
+            mkdir -p "$cpus/cpu$n/thermal_throttle" "$cpus/cpu$n/topology"
+            echo "$pkg" > "$cpus/cpu$n/topology/physical_package_id"
+            echo 0 > "$cpus/cpu$n/topology/core_id"
+            echo "$count" > "$cpus/cpu$n/thermal_throttle/package_throttle_count"
+            echo "$count" > "$cpus/cpu$n/thermal_throttle/core_throttle_count"
+            echo "$3" > "$cpus/cpu$n/thermal_throttle/package_throttle_total_time_ms"
+        done
+    }
+    samples() { # <평균 MHz...>
+        local mhz
+        echo 'measured_at,util_pct,avg_mhz,min_mhz,max_mhz,base_mhz,temperature_c,package_w' > "$work/cpu-clock.csv"
+        echo 't,-,900,800,1000,2800,40,-' >> "$work/cpu-clock.csv"
+        echo 't,10,900,800,1000,2800,40,100' >> "$work/cpu-clock.csv"
+        for mhz in "$@"; do echo "t,99,$mhz,800,4000,2800,80,300" >> "$work/cpu-clock.csv"; done
+    }
+    printf 'model name\t: Mock CPU @ 2.80GHz\ncpu MHz\t\t: 3000.000\ncpu MHz\t\t: 3200.400\n' > "$fake/proc/cpuinfo"
+    test "$(cpu_clock_mhz)" = '3100 3000 3200'
+    test "$(cpu_base_mhz)" = 2800
+    mkdir -p "$cpus/cpu0/acpi_cppc" "$cpus/cpu0/cpufreq"
+    echo '3600000 3000000 1500000' > "$cpus/cpu0/cpufreq/scaling_available_frequencies"
+    test "$(cpu_base_mhz)" = 3600
+    echo 2400 > "$cpus/cpu0/acpi_cppc/nominal_freq"
+    test "$(cpu_base_mhz)" = 2400
+    echo 2100000 > "$cpus/cpu0/cpufreq/base_frequency"
+    test "$(cpu_base_mhz)" = 2100
+
+    cpu_clock_below_base 99 2700 2800
+    for args in '99 2750 2800' '50 1000 2800' '- 1000 2800' '99 1000 -'; do
+        # shellcheck disable=SC2086
+        if cpu_clock_below_base $args; then exit 1; fi
+    done
+
+    # AMD: 카운터 없음 → 클럭 저하로만 판단
+    if cpu_throttle_counts; then exit 1; fi
+    samples 3000 3200
+    cpu_clock_summary "$work" > "$work/out"
+    grep -Fxq '평균 3100 MHz · 최저 3000 MHz · 기준 2800 MHz' "$work/out"
+    grep -Fxq 'CPU 쓰로틀링: 클럭 저하 없음 (열 카운터 없는 CPU)' "$work/out"
+    samples 3000 2000
+    cpu_clock_summary "$work" > "$work/out"
+    grep -Fxq '기준 클럭 미만 구간: 50.0%' "$work/out"
+    grep -Fq 'CPU 쓰로틀링: 의심' "$work/out"
+    samples
+    cpu_clock_summary "$work" | grep -Fq 'CPU 쓰로틀링: 확인 불가'
+
+    # Intel: 부팅 후 누적값이 아니라 부하 전후 차이로 판단
+    throttle 5 7 1000
+    test "$(cpu_throttle_counts)" = '12 12 2000'
+    cpu_throttle_counts > "$work/cpu-throttle-idle.txt"
+    cp "$work/cpu-throttle-idle.txt" "$work/cpu-throttle-load.txt"
+    samples 3000
+    cpu_clock_summary "$work" | grep -Fxq 'CPU 열 쓰로틀링: 없음'
+    throttle 5 9 1750
+    cpu_throttle_counts > "$work/cpu-throttle-load.txt"
+    cpu_clock_summary "$work" | grep -Fxq 'CPU 열 쓰로틀링: 발생 · 패키지 +2회 · 코어 +2회 · 누적 1.5초'
+
+    # 화면 줄과 CSV 기록
+    printf 'cpu 0 0 0 1000 0 0 0 0\n' > "$fake/proc/stat"
+    printf 'MemTotal: 1024 kB\nMemAvailable: 512 kB\n' > "$fake/proc/meminfo"
+    : > "$fake/proc/diskstats"
+    rm "$work/cpu-clock.csv"
+    frame=() hwp_clock_csv="$work/cpu-clock.csv" hwp_throttle_base=$(<"$work/cpu-throttle-idle.txt")
+    echo 4000000 > "$cpus/cpu0/cpufreq/base_frequency"
+    hw_panel_start "$work/hwmon" "$work/none"
+    hw_panel_lines
+    printf 'cpu 1000 0 0 1000 0 0 0 0\n' > "$fake/proc/stat"
+    frame=()
+    hw_panel_lines
+    hw_panel_stop
+    printf '%s\n' "${frame[@]}" > "$work/out"
+    grep -Fq 'clock 3100 MHz (스레드 3000~3200 · 기준 4000)' "$work/out"
+    grep -Fq '열 쓰로틀링 발생 · 패키지 +2회' "$work/out"
+    grep -Fq '기준 클럭 미만' "$work/out"
+    test "$(wc -l < "$work/cpu-clock.csv")" -eq 3
+    tail -n 1 "$work/cpu-clock.csv" | grep -Eq ',100,3100,3000,3200,4000,'
+)
+
 cat > "$base/bin/lspci" <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -479,6 +568,9 @@ grep -Eq '^1 +\| +56\.50 +\| +99\.9$' "$run_dir/25_burnin.log"
 test -f "$run_dir/burnin/cpu.log"
 grep -Fq 'CPU + RAM + GPU' "$run_dir/25_burnin.log"
 test -s "$run_dir/burnin/temperatures.csv"
+grep -Fxq 'CPU 클럭 (부하 중)' "$run_dir/25_burnin.log"
+grep -Eq '^CPU (열 )?쓰로틀링: ' "$run_dir/25_burnin.log"
+test -s "$run_dir/burnin/cpu-clock.csv"
 test -s "$run_dir/burnin/dimm-temperatures.tsv"
 grep -Eq '^DIMM A1 Temp +\| +34 +\| +49$' "$run_dir/25_burnin.log"
 grep -Eq '^DIMM B1 Temp +\| +36\.25 +\| +51\.25$' "$run_dir/25_burnin.log"

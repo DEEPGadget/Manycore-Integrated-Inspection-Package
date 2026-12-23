@@ -349,6 +349,7 @@ run_burnin() {
         return 0
     fi
 
+    cpu_throttle_counts > "$work/cpu-throttle-idle.txt" || :
     timestamp > "$work/load-started-at.txt"
     if burn_dashboard_wanted; then dash=1; fi
     printf '버닝 시작 · %s · GPU 대상 %s · %s초 · %s\n' "$profile" "$gpu_target" "$burn_seconds" "$work" >&2
@@ -397,8 +398,10 @@ run_burnin() {
         workloads+=("$mem_pid")
     fi
     if (( ${nvme_burn:-0} )); then
-        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fi
-        LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" --output-format=json "$work/nvme.fio" \
+        # 읽기 전용 프로필이면 fio --readonly: 프로필에 쓰기·trim이 섞여 있어도 fio가 실행을 거부해 원시 장치를 보호한다
+        local -a fio_safety=()
+        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fio_safety=(--readonly); fi
+        LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" "${fio_safety[@]}" --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
         active+=("$disk_pid")
@@ -457,6 +460,7 @@ run_burnin() {
         burn_ran=1
     done
     finished=$(timestamp)
+    cpu_throttle_counts > "$work/cpu-throttle-load.txt" || :
     wait "$dash_pid" 2>/dev/null || :
     burn_quiet=0
     if (( dash )) && [[ -s $work/thermal-stop.log ]]; then head -n 1 -- "$work/thermal-stop.log" >&2 || :; fi
@@ -525,7 +529,7 @@ run_burnin() {
         done
     fi
     if ! thermal=$(temperatures "$work" "$nvidia"); then status=error; fi
-    thermal+=$'\n'"$(dimm_summary "$work")"
+    thermal+=$'\n\n'"$(cpu_clock_summary "$work")"$'\n'"$(dimm_summary "$work")"
     if { (( nvidia )) && [[ ! -s $work/gpu-idle.csv ]]; } ||
         ! grep -Eq '^(Tctl|Package id [0-9]+):' "$work/cpu-idle.log"; then
         status=error
