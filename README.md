@@ -172,7 +172,7 @@ Add `--burning PROFILE` to select a profile explicitly.
 | `--fio FILE` | fio binary to use. The default is `fio` on `PATH`. |
 | `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. With either option, NCCL is skipped unless you explicitly supply a test executable with `--nccl FILE`. |
 
-NCCL checks data transfer between NVIDIA GPUs. It requires at least two selected NVIDIA GPUs and is skipped for hardware inspections, `cpu-only`, and accelerator initial inspections. Review `28_nccl.log` for the results or the reason for skipping it.
+NCCL checks data transfer between NVIDIA GPUs. It requires at least two selected NVIDIA GPUs and is skipped for hardware inspections, `cpu-only`, and accelerator initial inspections. When more than eight NVIDIA GPUs are selected, the test is split into topology groups of at most eight GPUs each: the CUDA driver supports at most eight PCIe peer mappings, and a larger single communicator fails with `Cuda failure 711 'peer mapping resources exhausted'`. Review `28_nccl.log` for the results or the reason for skipping it.
 
 For a new server on the `full` profile, the root NVMe is tested with a temporary read/write file. The script uses `/tmp` when it belongs to the root filesystem and is usable. It can also create `/.sw-inspect-fio.*` on the root filesystem. These paths require at least 2 GiB of free space. The `heat` and `mixed` profiles size each temporary file at 20% of free space (1 to 64 GiB) so writes outlast the SLC cache. Unmounted NVMe drives are only read. The test removes its temporary files on completion. `--scratch DIR` limits which other writeable NVMe mount points are eligible.
 
