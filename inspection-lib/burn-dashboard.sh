@@ -247,7 +247,7 @@ hw_monitor() {
     vendors=$(accel_present | tr '\n' ' ')
     vendors=${vendors% }
     # 단독 모니터는 장치 전체를 조회하며 커널 모듈을 올리지 않는다.
-    local burn_gpus=all ipmi_read_only=1
+    local burn_gpus=all
     accel_limit=$(accel_temp_limit)
     local link_vendor link_addr
     while IFS=$'\t' read -r link_vendor link_addr; do
