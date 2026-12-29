@@ -75,7 +75,7 @@ platform_use_existing() {
     local -a packages=(jq)
     isolated_open existing || return
     if [[ ${mode:-} == status ]] && (( EUID != 0 && $# == 0 )); then
-        isolated_status_jq && return 0
+        isolated_query_tool jq && return 0
     elif { (( $# == 0 )) || isolated_profile_packages "$1"; } && isolated_ready "${packages[@]}" >/dev/null; then
         isolated_activate
         return

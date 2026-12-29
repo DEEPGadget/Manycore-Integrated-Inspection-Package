@@ -205,17 +205,23 @@ isolated_cache_available() {
     isolated_cache_idle && isolated_base_ready
 }
 
-# Only status needs jq without privileged APT queries. DNF has no base marker.
-isolated_status_jq() {
-    isolated_cache_idle || return 1
-    case $isolated_family in
-        apt) isolated_base_marker || return 1 ;;
-        dnf) isolated_base_ready || return 1 ;;
-        *) return 1 ;;
-    esac
-    isolated_probe_tool jq >/dev/null || return 1
-    # Keep other tools off PATH; status runs in this Bash process and its subshells.
-    hash -p "$isolated_work/bin/jq" jq
+# Resolve one query tool without adding the rest of the environment to PATH.
+isolated_query_tool() {
+    local pkg
+    case $1 in jq) pkg=jq ;; lspci) pkg=pciutils ;; *) return 2 ;; esac
+    if (( EUID == 0 )); then
+        isolated_ready "$pkg" >/dev/null || return 1
+    else
+        # Unprivileged readers cannot chroot to query APT. DNF has no base marker.
+        isolated_cache_idle || return 1
+        case $isolated_family in
+            apt) isolated_base_marker || return 1 ;;
+            dnf) isolated_base_ready || return 1 ;;
+            *) return 1 ;;
+        esac
+        isolated_probe_tool "$1" >/dev/null || return 1
+    fi
+    hash -p "$isolated_work/bin/$1" "$1"
 }
 
 isolated_activate() {
@@ -267,6 +273,13 @@ isolated_packages_write() (
     isolated_recover_pending || return
     for pkg in "$@"; do
         if [[ $operation == reinstall ]] || ! isolated_package_version "$pkg" >/dev/null; then
+            # Ubuntu 26.04: uuid-runtime accepts standalone sysusers. The full
+            # systemd postinst needs /proc, which we do not expose in this root.
+            if [[ $isolated_family == apt && $isolated_version == 26.04 && $pkg == nvme-cli && $operation == install ]] &&
+                ! isolated_package_version systemd >/dev/null; then
+                missing+=(systemd-standalone-sysusers)
+                flags+=(--no-remove)
+            fi
             missing+=("$pkg")
         fi
     done
@@ -301,6 +314,16 @@ isolated_install_packages() {
     isolated_with_exclusive isolated_packages_write install "$@"
 }
 
+# Earlier 26.04 installs pulled in a full systemd for nvme-cli. Repeating
+# dpkg --configure cannot finish that postinst in a mount-free root.
+isolated_stalled_nvme_install() {
+    local root=$isolated_work/root
+    [[ $isolated_version == 26.04 && -d $isolated_work/pending ]] || return 1
+    isolated_dir "$isolated_work/pending" existing || return 1
+    [[ $(chroot "$root" dpkg-query -W -f='${db:Status-Status}' systemd 2>/dev/null) == half-configured &&
+       $(chroot "$root" dpkg-query -W -f='${db:Status-Status}' nvme-cli 2>/dev/null) == unpacked ]]
+}
+
 isolated_bootstrap() (
     local root="$isolated_work/root" previous
     umask 022
@@ -311,13 +334,15 @@ isolated_bootstrap() (
         return
     fi
     if [[ -d $root ]]; then
-        if isolated_base_ready; then
+        if isolated_base_ready && ! isolated_stalled_nvme_install; then
             isolated_recover_pending
             return
         fi
-        # Never overlay a partially extracted tree, or remove it automatically.
+        # Preserve the incomplete tree with its wrappers; never reuse stale tools.
         previous=$(mktemp -d -- "$isolated_work/incomplete.XXXXXXXX") || return
+        mv -T -- "$isolated_work/bin" "$previous/bin" || return
         mv -T -- "$root" "$previous/root" || return
+        isolated_dir "$isolated_work/bin" install || return
         printf '미완성 격리 루트 보존 · %s\n' "$previous" >&2
     fi
     mkdir -m 755 -- "$root" || return

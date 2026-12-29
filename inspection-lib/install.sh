@@ -40,7 +40,7 @@ ensure_vendor_workload() {
 nvidia_pci_count() {
     local match pci
     match=$(accel_call nvidia pci_match) && [[ -n $match ]] || return 2
-    pci=$(LC_ALL=C lspci -Dn) || return 2
+    pci=$(accel_pci_ids) || return 2
     awk "$match {n++} END {print n+0}" <<< "$pci"
 }
 

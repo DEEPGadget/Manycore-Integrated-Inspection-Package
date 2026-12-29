@@ -29,7 +29,7 @@ workflow_identity() {
     [[ -n ${isolated_work:-} && -d $isolated_work/root ]] &&
         check_root_path "$isolated_work" && check_root_path "$isolated_work/root" || return 2
     root_id=$(stat -c '%i:%W' -- "$isolated_work/root") || return 2
-    pci=$(LC_ALL=C lspci -Dn) || return 2
+    pci=$(accel_pci_ids) || return 2
     signature=$(awk '$3 ~ /^(10de|1e52|1ed2):/ {print $1,$2,$3}' <<< "$pci" | LC_ALL=C sort) || return 2
     jq -cn --arg machine "$machine" --arg sn "$serial" --arg dmi "$dmi" --arg platform "$platform" \
         --arg pci "$signature" --arg work "$isolated_work" --arg root "$root_id" --arg selected "$selected" \
@@ -216,6 +216,9 @@ resolve_resume_manifest() {
             [[ -e $file || -L $file ]] || continue
             [[ -e ${file%/*}/.resume.json || -L ${file%/*}/.resume.json ]] || continue
             protected_run "$file" || die "검수 재개 경로의 소유권과 권한을 확인하세요. $file"
+            # Ordinary archives survive clean. Only a possible checkpoint needs
+            # a reader before a fresh run may provision or repair its tools.
+            have jq || platform_use_existing || die '이전 실행 조회에 필요한 격리 환경이나 jq를 확인하세요.'
             candidate=$(jq -r '.stage=="awaiting_reboot" and has("isolated_resume")' "$file") ||
                 die "재개 상태를 읽을 수 없습니다. $file"
             [[ $candidate == true ]] || continue

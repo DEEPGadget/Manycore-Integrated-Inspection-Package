@@ -239,5 +239,5 @@ config_cli() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    config_cli "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" config "$@"
 fi

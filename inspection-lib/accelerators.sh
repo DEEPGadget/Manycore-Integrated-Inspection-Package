@@ -4,7 +4,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/accel/common.sh"
 # 어댑터가 있는 벤더는 각 어댑터의 pci_match로, 설치만 지원하는 Warboy와 미지원 장치는 여기서 감지한다.
 detect_accelerators() {
     local pci id program=
-    pci=$(LC_ALL=C lspci -Dn) || return
+    pci=$(accel_pci_ids) || return
     for id in "${accel_registered[@]}"; do
         program+="$(accel_call "$id" pci_match) {print \"$id\"; next}"$'\n'
     done

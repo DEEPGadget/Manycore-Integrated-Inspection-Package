@@ -31,7 +31,7 @@
 
 - `platform info`: OS와 패키지 관리자 확인. `platform status --burning full`: 설치 없이 패키지 버전과 래퍼 실행 상태 확인.
 - `platform init`, `platform install`: 요청한 프로필의 도구를 확인하고 부족한 부분을 설치한다. `install common`은 전체 공통 도구를 준비한다. 어느 쪽도 호스트 드라이버를 설치하지 않는다.
-- `platform clean`, `platform reset`, `clean`: 현재 환경을 삭제한다. **reset도 삭제만 한다.** 다시 준비하려면 `platform init`을 호출한다. Ubuntu Base 캐시와 검수 결과는 남는다. 재개 대기 중에는 실행하지 않는다.
+- `platform clean`, `platform reset`, `clean`: 현재 환경을 삭제한다. **reset도 삭제만 한다.** Ubuntu Base 캐시와 검수 결과는 남는다. 재개 기록이 없는 장비는 같은 S/N으로 다시 `run`을 실행해도 환경을 자동 준비한다. 도구만 미리 준비하려면 `platform init`을 사용한다. 재개 대기 중에는 삭제하지 않는다.
 - 체크아웃 자체를 삭제하면 내부 캐시와 환경도 사라진다. 관리자 소유 파일이 있으며 기본 `result/`와 `logs/`도 같은 트리에 있으므로 필요한 증거를 먼저 보관한다. 호스트 드라이버와 적용한 OS 설정은 삭제되지 않는다.
 
 ## 준비 순서
@@ -45,6 +45,8 @@
 ## 문제 확인
 
 - 설치 오류는 `logs/run-inspection/`과 명령 출력에서 확인한다. `platform status`가 공통 도구를 확인하더라도 GPU·NPU 드라이버와 실제 시험 가능 여부는 별개다.
+- Ubuntu 26.04에서는 `nvme-cli`가 요구하는 `uuid-runtime`의 의존성을 `systemd-standalone-sysusers`로 충족한다. 격리 루트에 호스트의 `/proc`을 연결하지 않는다. 이전 설치가 `systemd` 설정과 `nvme-cli` 설치 중에 멈췄다면 다음 준비 시 기존 루트와 실행 래퍼를 `incomplete.*`에 보관하고 새로 준비한다.
+- PCI 장치 감지에는 현재 `PATH`의 `lspci`를 사용한다. 명령이 없다면 `config restore` 같은 별도 실행에서도 이미 준비된 격리 환경의 `pciutils`를 검증해 조회한다. 이를 위해 새 패키지를 설치하지 않으며, 조회 실패를 장치 없음으로 간주해 설정을 변경하지 않는다.
 - `check gpu`는 드라이버 조회와 번인 실행기, NVIDIA가 2장 이상이면 NCCL 실행기까지 확인한다. `check burn`은 통신 시험을 제외한다. `burn`은 상태 조회가 아니라 실제 부하 명령이다.
 - `install cuda`, `install nccl` 등 단일 구성 요소를 준비할 때는 CPU·디스크 부하 도구까지 요구하지 않는다. `install common`과 `install all`은 전체 검수용 공통 도구를 준비한다. `resume`은 저장 프로필에 맞는 격리 도구가 이미 정상이어야 한다.
 - 잠금 충돌 시 다른 검수나 설치가 끝날 때까지 기다린다. 체크포인트가 남아 있으면 환경을 삭제하지 말고 `resume`을 사용한다.

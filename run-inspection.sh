@@ -216,13 +216,15 @@ check_result_path() {
 }
 
 load_saved_options() {
-    local mode=resume checkpoint=$1
+    local mode=resume checkpoint=$1 expected
     local -a options
     check_root_path "$checkpoint" || die '관리자가 저장한 검수 설정을 확인하세요.'
-    jq -e 'type=="array" and length>0 and all(.[];type=="string" and (contains("\u0000")|not))' "$checkpoint" >/dev/null ||
-        die '검수 재개 옵션을 읽을 수 없습니다.'
+    # jq 1.6 treats a NUL search string as empty. Check code points instead.
+    expected=$(jq -ser 'select(length==1) | .[0] |
+        select(type=="array" and length>0 and all(.[]; type=="string" and (explode | all(.!=0)))) |
+        length' "$checkpoint") || die '검수 재개 옵션을 읽을 수 없습니다.'
     mapfile -d '' -t options < <(jq -j '.[] | ., "\u0000"' "$checkpoint")
-    (( "${#options[@]}" )) || die '검수 재개 옵션을 읽을 수 없습니다.'
+    (( ${#options[@]} == expected )) || die '검수 재개 옵션을 읽을 수 없습니다.'
     parse_options "${options[@]}"
 }
 
@@ -404,7 +406,6 @@ fi
 validate_inspection_options
 normalize_inspection_paths
 if [[ $mode != collect && $mode != report && -d $(result_directory)/raw ]]; then
-    if ! have jq; then platform_use_existing || die '이전 실행 조회에 필요한 격리 환경이나 jq를 확인하세요.'; fi
     if saved_manifest=$(resolve_resume_manifest); then
         if ! allow_host_changes; then
             die "이 장비에 재부팅 대기 검수가 있습니다. 명시적으로 resume을 사용하세요: $saved_manifest"

@@ -125,10 +125,22 @@ accel_hwmon_vendor() {
     return 1
 }
 
+# Keep the shared lease through the query, without installing tools or changing
+# the caller's PATH. A failed host query is not an invitation to try another tool.
+accel_pci_ids() (
+    if ! command -v lspci >/dev/null; then
+        if ! declare -F isolated_open >/dev/null || ! isolated_open existing || ! isolated_query_tool lspci; then
+            printf '호스트 또는 기존 격리 환경의 lspci를 확인하세요.\n' >&2
+            return 2
+        fi
+    fi
+    LC_ALL=C lspci -Dn
+)
+
 # 감지된 가속기 PCI 주소: "벤더<TAB>주소"
 accel_pci_addresses() {
     local pci id program=
-    pci=$(LC_ALL=C lspci -Dn 2>/dev/null) || return
+    pci=$(accel_pci_ids 2>/dev/null) || return
     for id in "${accel_registered[@]}"; do
         program+="$(accel_call "$id" pci_match) {print \"$id\" \"\\t\" \$1; next}"$'\n'
     done
