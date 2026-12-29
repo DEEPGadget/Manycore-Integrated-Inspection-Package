@@ -29,12 +29,8 @@ while (( $# )); do
 done
 if (( $# > 2 )) || [[ ${1:-} == -* || ${2:-} == -* ]]; then usage >&2; exit 2; fi
 if (( EUID != 0 )); then printf 'Error: Run with sudo.\n' >&2; exit 1; fi
-source /etc/os-release
-case "${ID:-}:${VERSION_ID:-}" in
-    ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|linuxmint:21|linuxmint:21.*|rocky:9|rocky:9.*|rhel:9|rhel:9.*) ;;
-    *) printf 'Error: Unsupported operating system.\n' >&2; exit 1 ;;
-esac
-[[ $(uname -m) == x86_64 ]] || { printf 'Error: Requires x86_64.\n' >&2; exit 1; }
+source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/platform.sh"
+platform_detect host >/dev/null || exit 1
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 if [[ ! -r $script_dir/install-projects.sh ]]; then

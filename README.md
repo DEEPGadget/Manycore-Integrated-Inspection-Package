@@ -273,6 +273,7 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 | --- | --- | --- |
 | Full inspection | `inspection-lib/workflow.sh` | `start` |
 | Resume after reboot | `inspection-lib/workflow.sh resume` | `resume` |
+| Check platform / install isolated inspection tools | `inspection-lib/platform.sh info` / `install` | `platform info` / `platform install` |
 | Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `prepare-tools` |
 | Initial accelerator inspection | `inspection-lib/initial-inspection.sh` | `initial` |
 | Host preparation | `inspection-lib/setup.sh` | `step prepare` |

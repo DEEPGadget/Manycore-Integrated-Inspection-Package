@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl isolated-tools rngd-burn tt-burnin setup raid collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
+for lib in results accelerators nccl platform isolated-tools rngd-burn tt-burnin setup raid collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -15,6 +15,7 @@ usage() {
 사용 형식
   bash run-inspection.sh [start] [옵션]
   bash run-inspection.sh initial [옵션]
+  bash run-inspection.sh platform {info|install [--burning PROFILE]}
   bash run-inspection.sh prepare-tools [--burning PROFILE]
   bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
@@ -257,7 +258,7 @@ pending_setup_matches_request() {
             --install-docker|--no-cuda|--no-nccl)
                 jq -e --arg option "$option" 'index($option) != null' "$checkpoint" >/dev/null || return 1
                 shift; continue ;;
-            --skip-install|--run-tests|--no-reboot) shift; continue ;;
+            --skip-install|--run-tests|--no-reboot|--host-setup) shift; continue ;;
         esac
         shift 2
     done
@@ -273,7 +274,7 @@ apply_resume_test_options() {
             --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
                 overrides+=("$1" "$2") ;;
             --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
-            --install-docker|--skip-install|--run-tests|--no-reboot) shift; continue ;;
+            --install-docker|--skip-install|--run-tests|--no-reboot|--host-setup) shift; continue ;;
         esac
         shift 2
     done
@@ -413,6 +414,7 @@ case "$mode" in
         require_jq; inspection_status "$@"; exit ;;
     monitor) shift; hw_monitor "$@"; exit ;;
     raid) shift; raid_cli "$@"; exit ;;
+    platform) shift; platform_cli "$@"; exit ;;
     step)
         step_name=${2:-}
         case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac
@@ -438,8 +440,7 @@ if [[ $mode == start ]]; then
 fi
 normalize_inspection_paths
 if (( isolate_packages )); then
-    prepare_isolated_tools "$burning" || die '격리 검수 도구 준비 실패 · 호스트에는 설치하지 않았습니다.'
-    export MANYCORE_ISOLATED_PACKAGES=1
+    platform_install_tools "$burning" || die '격리 검수 도구 준비 실패 · 호스트 설치로 전환하지 않습니다.'
     if [[ $mode == prepare-tools ]]; then
         printf '격리 검수 도구 준비 완료 · %s\n' "$isolated_work/bin"
         exit 0

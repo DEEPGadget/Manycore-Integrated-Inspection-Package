@@ -71,13 +71,13 @@ isolated_ubuntu_root() {
 }
 
 prepare_isolated_tools() {
-    local profile=$1 parent="$script_dir/.tmp" base root loader libpaths name dir tool found platform version
-    local -a packages=(jq nvme-cli smartmontools pciutils usbutils dmidecode ipmitool ethtool lshw sysstat)
-    read -r platform version < <(
-        . /etc/os-release
-        printf '%s %s\n' "$ID" "$VERSION_ID"
-    ) || return
-    [[ $(uname -m) == x86_64 ]] || { printf '격리 설치는 현재 x86_64만 지원합니다.\n' >&2; return 2; }
+    local profile=$1 parent="$script_dir/.tmp" base root loader libpaths name dir tool found family=$2 version=$3
+    local tools
+    local -a packages
+    tools=$(platform_inspection_packages "$family" "$profile" "$fio_bin") || return
+    mapfile -t packages <<< "$tools"
+    packages+=(jq)
+
     [[ ! -L $parent ]] && mkdir -p -- "$parent" || return
     base="$parent/isolated-root"
     [[ ! -L $base ]] && mkdir -m 755 -p -- "$base" && check_root_path "$base" || {
@@ -89,23 +89,21 @@ prepare_isolated_tools() {
     root="$isolated_work/root"
     mkdir -m 755 -- "$root" "$isolated_work/bin" || return
     printf '검수 패키지 격리 설치 · %s\n' "$root" >&2
-    case "$profile" in full|no-disk|cpu-only) packages+=(stress-ng) ;; esac
-    if [[ $profile == full && -z $fio_bin ]]; then packages+=(fio); fi
-    case "$platform:$version" in
-        ubuntu:22.04|ubuntu:24.04|ubuntu:26.04)
-            isolated_ubuntu_root "$root" "$version" "${packages[@]}" lm-sensors || return
+    case "$family" in
+        apt)
+            isolated_ubuntu_root "$root" "$version" "${packages[@]}" || return
             loader="$root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
             libpaths="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/ceph"
             ;;
-        rocky:9|rocky:9.*)
+        dnf)
             dnf -y -q --noplugins --installroot="$root" --releasever=9 \
                 --disablerepo='*' --enablerepo=baseos --enablerepo=appstream \
                 --setopt=gpgcheck=1 --setopt=install_weak_deps=False install \
-                bash coreutils "${packages[@]}" lm_sensors || return
+                bash coreutils "${packages[@]}" || return
             loader="$root/usr/lib64/ld-linux-x86-64.so.2"
             libpaths="$root/usr/lib64:$root/lib64"
             ;;
-        *) printf '격리 설치를 지원하지 않는 OS: %s %s\n' "$platform" "$version" >&2; return 2 ;;
+        *) return 2 ;;
     esac
     [[ -x $loader && $(realpath -e -- "$loader") == "$root/"* ]] || return 2
     # Run distro tools with their own libraries without replacing host paths or device nodes.

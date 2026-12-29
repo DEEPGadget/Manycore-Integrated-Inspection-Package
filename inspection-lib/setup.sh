@@ -174,7 +174,7 @@ install_workflow() {
         return 2
     fi
     if [[ $inspection_type == software && $burning != cpu-only && ( $burn_gpus == all || $burn_gpus == *,* ) ]] &&
-        (( ! burn_phase_only )) && has_accelerator nvidia && { [[ -z $nccl ]] || is_managed_nccl "$nccl"; }; then
+        (( install_nccl && ! burn_phase_only )) && has_accelerator nvidia && { [[ -z $nccl ]] || is_managed_nccl "$nccl"; }; then
         if ! provision_nccl; then
             write_result 00_prepare error 'NCCL 준비 실패 · 원본: raw/setup-nccl.log' raw/setup-nccl.log
             stage blocked

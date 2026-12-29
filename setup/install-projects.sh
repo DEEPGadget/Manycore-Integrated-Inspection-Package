@@ -56,10 +56,11 @@ for project in "$@"; do
 done
 if [[ -v selected[Check_server_information] ]]; then selected[gpu-burn]=1; fi
 
-. /etc/os-release
+source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/platform.sh"
+read -r ID VERSION_ID arch family < <(platform_detect host) || exit 2
 package_manager_options=()
-case "${ID:-}:${VERSION_ID:-}" in
-    ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|linuxmint:21|linuxmint:21.*)
+case "$family" in
+    apt)
         package_manager=apt-get
         dns_package=bind9-dnsutils
         build_packages=(build-essential)
@@ -68,7 +69,7 @@ case "${ID:-}:${VERSION_ID:-}" in
         common_packages=(lm-sensors vim)
         python=python3
         ;;
-    rocky:9|rocky:9.*|rhel:9|rhel:9.*)
+    dnf)
         package_manager=dnf
         if [[ $ID == rhel ]]; then package_manager_options=(--disableplugin=subscription-manager); fi
         dns_package=bind-utils
@@ -80,14 +81,17 @@ case "${ID:-}:${VERSION_ID:-}" in
         ;;
     *) die "Unsupported operating system: ${ID:-unknown} ${VERSION_ID:-unknown}" ;;
 esac
-[[ $(uname -m) == x86_64 ]] || die 'Requires x86_64.'
 
 packages=(git)
-if [[ $mode == packages || -v selected[gadget-burn] ]]; then
+if [[ $mode == packages && -v selected[deepgadget-log-grabber] ]]; then
+    tools=$(platform_inspection_packages "$family" full) || exit 2
+    mapfile -t common_tools <<< "$tools"
+    packages+=("${common_tools[@]}" sudo stress infiniband-diags util-linux "${inspection_packages[@]}")
+elif [[ $mode == packages || -v selected[gadget-burn] ]]; then
     packages+=(sudo stress stress-ng nvme-cli ipmitool pciutils usbutils dmidecode infiniband-diags
         ethtool util-linux fio "${inspection_packages[@]}")
 fi
-if [[ -v selected[deepgadget-log-grabber] ]]; then
+if [[ $mode != packages && -v selected[deepgadget-log-grabber] ]]; then
     packages+=(smartmontools sysstat lshw pciutils usbutils dmidecode ethtool util-linux)
 fi
 if [[ -v selected[Check_server_information] ]]; then
