@@ -70,7 +70,7 @@ install_cli() {
         version=$2
         case "$target:$vendor" in
             driver:nvidia) [[ $version =~ ^[0-9]{3}([.][0-9]+)*(-[a-z-]+)?$ ]] || die "$usage" ;;
-            cuda:*|nccl:*) [[ $version =~ ^[0-9]+[.][0-9]+$ ]] || die 'CUDA 호환 버전을 MAJOR.MINOR로 입력하세요.'; cuda=$version ;;
+            cuda:*|nccl:*|gadget-burn:*|nccl-tests:*) [[ $version =~ ^[1-9][0-9][.][0-9]+$ ]] || die 'CUDA 호환 버전을 MAJOR.MINOR로 입력하세요.'; cuda=$version ;;
             *) die "$usage" ;;
         esac
     fi

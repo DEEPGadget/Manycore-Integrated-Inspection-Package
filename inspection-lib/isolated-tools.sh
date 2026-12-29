@@ -301,6 +301,8 @@ isolated_wrapper() {
     [[ -x $loader && $(realpath -e -- "$loader") == "$root/"* ]] || return 2
     for dir in usr/bin usr/sbin; do
         tool="$root/$dir/$name"
+        # Debian's absolute /etc/alternatives/sar points outside when resolved on the host.
+        if [[ $name == sar && $isolated_family == apt && -x $tool.sysstat ]]; then tool+=.sysstat; fi
         if [[ -x $tool && $(realpath -e -- "$tool") == "$root/"* ]]; then
             printf '#!/bin/bash\nexec /usr/bin/env -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH %q --library-path %q %q "$@"\n' \
                 "$loader" "$libpaths" "$tool"
