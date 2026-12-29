@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/execution-log.sh"
 if [[ ${1:-} != monitor ]]; then run_with_execution_log "${BASH_SOURCE[0]}" "$@"; else manycore_storage_paths; fi
 umask 027
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-for lib in results accelerators nccl platform isolated-tools rngd-burn tt-burnin setup raid collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
+for lib in results accelerators nccl platform isolated-tools isolated-nvidia isolated-npu drivers config install check rngd-burn tt-burnin setup raid collect initial-inspection package-origins log-bundle dimm-temperatures thermal-guard idle-temperatures nvme-burn hw-panel burn-dashboard stress-tests inspection-data progress steps workflow; do
     source "$script_dir/inspection-lib/$lib.sh"
 done
 source "$script_dir/setup/build-rngd-burn.sh"
@@ -13,19 +13,30 @@ source "$script_dir/setup/build-rngd-burn.sh"
 usage() {
     cat <<'EOF'
 사용 형식
+  sudo bash run-inspection.sh run --release new|add|rma|other [옵션]
+  sudo bash run-inspection.sh install [all|common|driver [벤더]|cuda|nccl|gadget-burn|nccl-tests|burnin]
+  sudo bash run-inspection.sh config [show|diff|apply|restore] [대상]
+  sudo bash run-inspection.sh check [all|burn|gpu|cpu|nvme]
+  sudo bash run-inspection.sh burn [gpu|cpu|full|no-disk] [옵션]
+  sudo bash run-inspection.sh inspect|logs|report [옵션]
   bash run-inspection.sh [start] [옵션]
   bash run-inspection.sh initial [옵션]
-  bash run-inspection.sh platform {info|install [--burning PROFILE]}
+  bash run-inspection.sh platform {info|status|init|install|clean|reset}
   bash run-inspection.sh prepare-tools [--burning PROFILE]
   bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
   bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
   bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
   sudo bash run-inspection.sh monitor [-n 초] [--once]
   sudo bash run-inspection.sh raid [status|controllers|disks|events]
-  sudo bash run-inspection.sh resume /경로/manifest.json
+  sudo bash run-inspection.sh resume [/경로/manifest.json]
 
 모드
-  start        검수 시작 (기본 모드). 소프트웨어 신규 검수는 검수 도구를 격리 설치
+  run          전경 자동 검수. 명시한 NEW 소프트웨어만 누락 드라이버 및 시스템 설정 적용
+  start        호환 진입점. 호스트 변경 없이 검수 도구 격리 준비
+  install      기본 all: 모든 감지 벤더의 누락 드라이버와 검수 도구 준비. 시스템 설정과 분리
+  config       시스템 설정 조회/적용/복원. 패키지 설치 없음
+  burn         사전 prepare 없이 격리 환경 준비 후 번인. 호스트 드라이버는 변경하지 않음
+  inspect / logs / report    장비 수집 / 진단 로그 / 기존 검수 결과 JSON 재생성
   initial      NVIDIA, Furiosa RNGD, Tenstorrent 초기검수. 옵션은 initial --help 참조
   prepare-tools  실제 부하 없이 격리 검수 도구만 설치. 독립 실행: bash inspection-lib/isolated-tools.sh
   collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
@@ -45,16 +56,11 @@ usage() {
   --release-type TYPE     new | add | rma | other (기본 new)
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
-설치 [start / step prepare]
-  --isolate-packages     소프트웨어 신규 start의 기본값. .tmp/isolated-root/에 검수 도구 설치
-  --host-setup           기존 호스트 설치·설정 경로를 명시적으로 사용 (소프트웨어 신규 start)
-  --skip-install         공통 설치·OS 설정·재부팅 단계 생략 (start 전용, HW·NEW 외에는 자동)
-  --install-docker       Docker 설치 (NVIDIA 장비는 NVIDIA Container Toolkit 포함)
-  --driver VERSION       NVIDIA 드라이버 버전 (기본 최신 Open)
-  --cuda VERSION         CUDA 버전 (기본 최신, 예 13.5 또는 13.5.0)
-  --no-cuda              CUDA Toolkit·NCCL 설치 안 함 (드라이버만). GPU 버닝은 CUDA가 이미 있을 때만, NCCL 시험 생략
-  --no-nccl              NCCL 설치 안 함. NCCL 시험 생략 (--nccl FILE을 주면 그 파일로 시험)
-  --setup FILE           설치 스크립트 (기본 setup/setup-inspection.sh)
+환경 [run / start / burn / step]
+  --isolate-packages     사용자 공간 도구는 기본 격리. 호스트 설치로 대체하지 않음
+  --skip-install         start 전용: 기존 도구만 사용
+  --no-cuda              CUDA·NCCL 자동 준비 생략. 기존 번인 실행기가 필요함
+  --no-nccl              NCCL 자동 준비 및 시험 생략 (--nccl FILE 지정 시 예외)
   --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
 시험 [start / collect --run-tests / step tests]
@@ -106,7 +112,8 @@ run_tests=0 installed=0 skip_install=0 install_docker=0 setup_needs_reboot=1
 isolate_packages=0 isolate_requested=0 host_setup=0 custom_setup=0 isolated_work=
 install_cuda=1 install_nccl=1 gpu_burn_skip_reason=
 burning= inspection_type=software inspection_type_explicit=0 release_type=new
-step_name=
+step_name= factory_run=0 release_provided=0 dependency_failed=0 reboot_reasons=
+declare -A unavailable_vendors=()
 
 read_serial() {
     local value=
@@ -167,10 +174,12 @@ parse_options() {
             --installed)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 installed=1; shift; continue ;;
-            --setup) custom_setup=1; field=setup_script ;;
+            --setup) if [[ $mode != resume ]]; then custom_setup=1; fi; field=setup_script ;;
             --rngd-tool-dir)
                 [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
                 field=rngd_tool_dir ;;
+            --release) key=--release-type; field=release_type ;;
+            --type) field=inspection_type ;;
             --sn) field=serial ;;
             --fio) field=fio_bin ;;
             --fio-profile) field=fio_profile ;;
@@ -185,7 +194,8 @@ parse_options() {
             case "$2" in new|add|rma|other) field=release_type ;; esac
         fi
         if [[ $field == inspection_type ]]; then inspection_type_explicit=1; fi
-        if [[ $key == --release-type ]]; then release_explicit=1; fi
+        if [[ $key == --release-type ]]; then release_explicit=1; release_provided=1; fi
+        if [[ $key == --burning && -z $2 ]]; then die '빈 번인 프로필은 사용할 수 없습니다.'; fi
         if [[ $key == --burning ]]; then burning_explicit=1; fi
         printf -v "$field" '%s' "$2"
         shift 2
@@ -199,20 +209,7 @@ parse_options() {
 }
 
 require_jq() {
-    have jq && return 0
-    [[ $EUID == 0 && $skip_install == 0 && ( $mode == start || ( $mode == step && $step_name == prepare ) ) ]] ||
-        die 'jq가 필요합니다. 설치 후 다시 실행하세요.'
-    printf '검수 결과 생성에 필요한 jq를 설치합니다.\n' >&2
-    local rc=0
-    begin_package_tracking || :
-    if have apt-get; then
-        (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y jq) >&2 || rc=$?
-    elif have dnf; then
-        dnf install -y jq >&2 || rc=$?
-    fi
-    finish_package_tracking || :
-    (( rc == 0 )) || return "$rc"
-    have jq || die 'jq를 설치할 수 없습니다.'
+    have jq || die 'jq 실행 파일이 없습니다. install common으로 격리 환경을 준비하세요.'
 }
 
 check_root_path() {
@@ -258,7 +255,7 @@ pending_setup_matches_request() {
             --install-docker|--no-cuda|--no-nccl)
                 jq -e --arg option "$option" 'index($option) != null' "$checkpoint" >/dev/null || return 1
                 shift; continue ;;
-            --skip-install|--run-tests|--no-reboot|--host-setup) shift; continue ;;
+            --skip-install|--run-tests|--no-reboot|--host-setup|--isolate-packages) shift; continue ;;
         esac
         shift 2
     done
@@ -274,20 +271,12 @@ apply_resume_test_options() {
             --gpus|--burn-seconds|--idle-seconds|--memory-mib|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--nccl|--burnin|--scratch|--fio|--fio-profile)
                 overrides+=("$1" "$2") ;;
             --no-cuda|--no-nccl) overrides+=("$1"); shift; continue ;;
-            --install-docker|--skip-install|--run-tests|--no-reboot|--host-setup) shift; continue ;;
+            --install-docker|--skip-install|--run-tests|--no-reboot|--host-setup|--isolate-packages) shift; continue ;;
         esac
         shift 2
     done
     if (( ! explicit_burning )) && [[ -n $requested_release && $requested_release != "$release_type" ]]; then burning=; fi
     if (( ${#overrides[@]} )); then parse_options "${overrides[@]}"; fi
-}
-
-require_setup_workdir() {
-    if [[ $setup_workdir == "$manycore_build_dir" ]]; then
-        ensure_manycore_dir "$manycore_storage_root"
-        ensure_manycore_dir "$manycore_build_dir"
-    fi
-    [[ -r $setup_script && -d $setup_workdir ]] || die '기존 설치 파일과 작업 디렉터리를 확인하세요.'
 }
 
 resolve_burn_profile() {
@@ -315,37 +304,25 @@ validate_inspection_options() {
     release_type=${release_type,,}
     case "$inspection_type" in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다. 출고 구분은 --release-type을 사용하세요.' ;; esac
     case "$release_type" in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
-    if (( isolate_requested )) && { [[ $mode != start || $inspection_type != software || $release_type != new ]] || (( host_setup || custom_setup || skip_install )); }; then
-        die '--isolate-packages는 호스트 설치·설치 생략 옵션 없는 소프트웨어 신규 start에서만 사용할 수 있습니다.'
+    case $burning in ''|full|no-disk|cpu-only|gpu-only|off) ;; *) die '지원하지 않는 번인 프로필입니다.' ;; esac
+    if [[ $mode != resume ]] && (( host_setup || custom_setup || install_docker )) ; then
+        die '호스트 일괄 설치는 사용할 수 없습니다. install 또는 config 명령을 사용하세요.'
     fi
-    if (( host_setup )) && [[ $mode != start || $inspection_type != software || $release_type != new ]]; then
-        die '--host-setup은 소프트웨어 신규 start에서만 사용할 수 있습니다.'
+    if [[ $mode != resume && ( -n $driver || -n $cuda ) ]]; then die '버전은 install TARGET --version 으로 지정하세요.'; fi
+    if (( isolate_requested && ! isolate_packages )) && { (( skip_install )) || [[ $mode == collect ]]; }; then
+        die '설치 생략과 격리 설치를 동시에 요청할 수 없습니다.'
     fi
-    if [[ $mode == prepare-tools ]]; then
-        [[ $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )) ||
-            die 'prepare-tools는 소프트웨어 신규 검수의 격리 도구만 준비합니다.'
-    fi
-    if [[ $mode == start || $mode == prepare-tools ]] && [[ $inspection_type == software && $release_type == new ]] && (( ! host_setup && ! custom_setup && ! skip_install )); then
-        isolate_packages=1
-        if (( install_docker )) || [[ -n $driver || -n $cuda ]]; then
-            die '격리 설치에서는 호스트 설치 옵션을 사용할 수 없습니다.'
-        fi
-        skip_install=1
-    fi
-    if [[ $inspection_type == hardware || $release_type != new ]]; then
-        skip_install=1
-    elif (( skip_install )) && [[ -n $driver ]]; then
-        die '--skip-install과 --driver는 함께 사용할 수 없습니다.'
-    fi
-    if (( ! install_cuda )) && [[ -n $cuda ]]; then
-        die '--no-cuda와 --cuda는 함께 사용할 수 없습니다.'
-    fi
-    if (( install_docker && skip_install )) && [[ $mode == start || ( $mode == step && $step_name == prepare ) ]]; then
-        die '--install-docker는 설치가 활성화된 소프트웨어 신규 검수에서 사용할 수 있습니다.'
-    fi
+    if (( factory_run && ! release_provided )); then die 'run은 --release new|add|rma|other를 명시하세요.'; fi
+    if (( factory_run && skip_install )); then die 'run은 --skip-install을 지원하지 않습니다. start를 사용하세요.'; fi
+    if [[ $mode == prepare-tools && $inspection_type != software ]]; then die 'prepare-tools는 소프트웨어 도구 전용입니다.'; fi
     if [[ $inspection_type == hardware ]]; then
-        burning=off
-        run_tests=0
+        if [[ $mode == burn || ( -n $burning && $burning != off ) ]]; then die '하드웨어 검수에서는 부하를 실행하지 않습니다.'; fi
+        burning=off; run_tests=0
+    fi
+    if [[ $mode == burn && $burning == off ]]; then die 'burn에서는 off를 지정할 수 없습니다.'; fi
+    if [[ $mode == start || $mode == step || $mode == prepare-tools || $mode == burn ]]; then
+        if (( ! skip_install )); then isolate_packages=1; fi
+        skip_install=1
     fi
     resolve_burn_profile
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
@@ -390,8 +367,24 @@ normalize_inspection_paths() {
     fi
 }
 
+original_argv=("$@")
 mode=${1:-start}
 case "$mode" in
+    run) factory_run=1; mode=start; shift ;;
+    burn)
+        shift
+        burn_phase_only=1
+        case ${1:-} in
+            cpu|gpu) burning="$1-only"; shift ;;
+            full|no-disk|gpu-only|cpu-only) burning=$1; shift ;;
+        esac ;;
+    inspect|logs|report)
+        step_name=$mode; [[ $step_name != inspect ]] || step_name=baseline
+        mode=step; shift ;;
+    install) shift; install_cli "$@"; exit ;;
+    config) shift; config_cli "$@"; exit ;;
+    check) shift; inspection_check "$@"; exit ;;
+    clean) shift; platform_cli clean "$@"; exit ;;
     --help|-h) usage; exit 0 ;;
     initial)
         shift
@@ -403,15 +396,18 @@ case "$mode" in
             printf '%s\n' '사용 형식: sudo bash run-inspection.sh resume /경로/manifest.json'
             exit 0
         fi
-        [[ $# == 1 ]] || die 'manifest.json 경로를 지정하세요.'
-        require_jq; resume "$@"; exit ;;
+        (( $# <= 1 && EUID == 0 )) || die 'sudo bash run-inspection.sh resume [manifest.json]'
+        platform_use_existing || have jq || die '기존 검수 환경의 jq를 확인하세요.'
+        saved_manifest=$(resolve_resume_manifest "$@") || exit 2
+        resume "$saved_manifest"; exit ;;
     status)
         shift
         if [[ ${1:-} == --help || ${1:-} == -h ]]; then
             printf '%s\n' '사용 형식: bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]'
             exit 0
         fi
-        require_jq; inspection_status "$@"; exit ;;
+        have jq || platform_use_existing || die '기존 검수 환경의 jq를 확인하세요.'
+        inspection_status "$@"; exit ;;
     monitor) shift; hw_monitor "$@"; exit ;;
     raid) shift; raid_cli "$@"; exit ;;
     platform) shift; platform_cli "$@"; exit ;;
@@ -424,13 +420,10 @@ case "$mode" in
     *) usage >&2; exit 2 ;;
 esac
 parse_options "$@"
-if [[ $mode == start || $mode == step || $mode == prepare-tools ]]; then
+if [[ $mode == start || $mode == step || $mode == prepare-tools || $mode == burn ]]; then
     if (( EUID != 0 )); then
         have sudo || die '검수에는 sudo 또는 관리자 계정이 필요합니다.'
-        if [[ $mode == step ]]; then
-            exec sudo -- bash "$script_dir/run-inspection.sh" step "$step_name" "$@"
-        fi
-        exec sudo -- bash "$script_dir/run-inspection.sh" "$mode" "$@"
+        exec sudo -- bash "$script_dir/run-inspection.sh" "${original_argv[@]}"
     fi
     apply_start_defaults
 fi
@@ -439,40 +432,43 @@ if [[ $mode == start ]]; then
     if [[ $inspection_type == software || $burning != off ]]; then run_tests=1; fi
 fi
 normalize_inspection_paths
+if [[ $mode == start && $release_type == new && $inspection_type == software && -d $(result_directory)/raw ]]; then
+    if ! have jq; then platform_use_existing || die '이전 실행 조회에 필요한 격리 환경이나 jq를 확인하세요.'; fi
+    if saved_manifest=$(resolve_resume_manifest); then
+        platform_use_existing || die '기존 격리 환경이 없어 자동 재개할 수 없습니다.'
+        pending_setup_matches_request "$saved_manifest" "$@" || die '저장된 설정과 다릅니다. resume으로 재개하세요.'
+        resume "$saved_manifest" "$@"
+        exit
+    else
+        rc=$?
+        (( rc == 1 )) || exit 2
+    fi
+fi
 if (( isolate_packages )); then
-    platform_install_tools "$burning" || die '격리 검수 도구 준비 실패 · 호스트 설치로 전환하지 않습니다.'
+    tool_profile=$burning
+    if [[ $mode == step && $step_name != tests && $step_name != prepare ]]; then tool_profile=off; fi
+    platform_install_tools "$tool_profile" || die '격리 검수 도구 준비 실패 · 호스트 설치로 전환하지 않습니다.'
     if [[ $mode == prepare-tools ]]; then
         printf '격리 검수 도구 준비 완료 · %s\n' "$isolated_work/bin"
         exit 0
     fi
 fi
 require_jq
+if [[ $mode == burn ]]; then
+    run_independent_step tests "$@"
+    exit
+fi
 if [[ $mode == step ]]; then
     run_independent_step "$step_name" "$@"
     exit
-fi
-if [[ $mode == start ]]; then
-    saved_manifest=$(latest_inspection_manifest "$(result_directory)" "$inspection_type") || saved_manifest=
-    if (( ! isolate_packages )) && [[ $release_type != add && $release_type != rma && -f $saved_manifest ]] &&
-        jq -e --arg serial "$serial" '.serial == $serial and .stage == "awaiting_reboot"' "$saved_manifest" >/dev/null &&
-        pending_setup_matches_request "$saved_manifest" "$@"; then
-        printf '설치가 끝난 이전 검수를 저장된 설정으로 이어서 진행합니다.\n' >&2
-        resume "$saved_manifest" "$@"
-        exit
-    fi
-    if [[ $inspection_type == software ]] && (( ! skip_install )); then require_setup_workdir; fi
 fi
 init_results
 trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
 trap stop_run INT TERM
 announce
-if [[ $mode == start && $inspection_type == software ]] && (( ! skip_install )); then
-    install_workflow
-    if (( setup_needs_reboot )); then exit 3; fi
-fi
-if (( isolate_packages )); then
+if (( factory_run )) && [[ $release_type == new && $inspection_type == software ]]; then
+    printf 'NEW · 누락 드라이버 확인 및 승인된 설정 적용 · 자동 재부팅 없음\n' >&2
+elif (( isolate_packages )); then
     printf '호스트 설치 생략 · 격리 검수 도구 사용\n' >&2
-elif (( skip_install )); then
-    printf '설치 생략 · 기존 시험 도구를 확인한 뒤 검수 시작\n' >&2
 fi
 run_workflow

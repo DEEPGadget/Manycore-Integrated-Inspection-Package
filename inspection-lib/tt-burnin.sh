@@ -1,4 +1,5 @@
 # Official Tenstorrent workload and its shared installation.
+unset isolated_tt_burnin
 tt_burnin_revision=8ec2837abb5ee40f8c823171d318f81f377865e1
 
 tt_burnin_cache() {
@@ -7,6 +8,11 @@ tt_burnin_cache() {
 
 tt_burnin_executable() {
     local cache
+    if [[ -n ${isolated_tt_burnin:-} ]]; then
+        [[ -x $isolated_tt_burnin ]] || return 1
+        printf '%s\n' "$isolated_tt_burnin"
+        return
+    fi
     cache=$(tt_burnin_cache)
     if [[ -f $cache/.ready && -x $cache/venv/bin/tt-burnin ]]; then
         printf '%s\n' "$cache/venv/bin/tt-burnin"

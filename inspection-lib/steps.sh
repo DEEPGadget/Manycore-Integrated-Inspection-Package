@@ -41,6 +41,14 @@ run_independent_step() {
     lock_results "$output" || return
     case_dir=$(result_directory)
     manifest=$(latest_inspection_manifest "$case_dir" "$inspection_type") || manifest=
+    if [[ $step == report && -z $manifest ]]; then die '보고서를 만들 기존 검수가 없습니다.'; fi
+    if [[ -n $manifest && $mode == burn ]]; then
+        if jq -e '.stage == "awaiting_reboot"' "$manifest" >/dev/null; then
+            printf '재부팅 대기 중인 검수가 있습니다. resume을 먼저 실행하세요.\n' >&2
+            return 3
+        fi
+        manifest=
+    fi
     if [[ -n $manifest && $step == prepare && $(jq -r '.stage' "$manifest") == ready_for_review ]]; then
         manifest=
     fi
@@ -54,10 +62,14 @@ run_independent_step() {
         jq -e --arg serial "$serial" '.schema_version==1 and .serial==$serial' "$manifest" >/dev/null ||
             die '지정한 S/N이 기존 검수와 일치하지 않습니다.'
         previous_state=$(jq -er '.stage' "$manifest")
+        if [[ $previous_state == awaiting_reboot && $step != report ]]; then
+            printf '재부팅 대기 검수입니다. resume으로 재개하세요.\n' >&2
+            return 3
+        fi
         installed_boot=$(jq -r '.setup_boot_id // empty' "$manifest")
         if [[ -e $run_dir/.resume.json || -L $run_dir/.resume.json ]]; then
             load_saved_options "$run_dir/.resume.json"
-            if [[ $step == prepare ]]; then install_docker=0; fi
+            install_docker=0
             parse_options "$@"
             scratch=${scratch:-"$default_scratch"}
         fi
@@ -76,34 +88,25 @@ run_independent_step() {
     announce
 
     case "$step" in
+        report)
+            [[ -r $run_dir/06_memory.log ]] || die '기존 장비 수집 결과가 없습니다.'
+            export_inspection_data || return 2
+            printf '보고서: %s/inspection-data.json\n' "$run_dir"
+            return 0 ;;
         prepare)
-            if (( skip_install )); then
-                write_result 00_prepare collected '검수 유형에 따라 설치 및 OS 설정 단계 생략'
-                record_step_completion prepare completed
-                stage step_complete
-                return 0
+            record_accelerators || return 2
+            if [[ $inspection_type == software ]] && (( burn_gpu )); then
+                if ! install_detected_workloads burnin; then
+                    write_result 00_prepare error '격리 번인 도구 준비 실패'
+                    record_step_completion prepare error
+                    stage step_failed
+                    return 2
+                fi
             fi
-            if jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
-                if [[ -n $installed_boot && $installed_boot == "$(boot_id)" ]]; then
-                    printf '설치 후 서버를 재부팅한 다음 prepare를 다시 실행하세요.\n' >&2
-                    return 3
-                fi
-                finish_tt_firmware_prepare || return
-            else
-                run_tests=1
-                require_setup_workdir
-                # Build paths from a previous installation belong to that build.
-                rngd_tool_dir=
-                if [[ $nccl == "$manycore_build_dir/inspections/"* ]]; then nccl=; fi
-                install_workflow
-                if (( setup_needs_reboot )); then
-                    if ! jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
-                        record_step_completion prepare completed
-                    fi
-                    return 3
-                fi
-                finish_tt_firmware_prepare || return
-            fi ;;
+            write_result 00_prepare collected '격리 검수 도구 준비 완료 · 호스트 설치/설정 없음'
+            record_step_completion prepare completed
+            stage step_complete
+            return 0 ;;
         baseline)
             save_options
             if ! record_accelerators; then
@@ -114,10 +117,6 @@ run_independent_step() {
             if [[ -n $installed_boot && $installed_boot == "$(boot_id)" ]]; then
                 printf '설치 후 서버를 재부팅한 다음 tests를 실행하세요.\n' >&2
                 return 3
-            fi
-            if jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then
-                finish_tt_firmware_prepare || return
-                record_step_completion prepare completed
             fi
             if [[ $inspection_type == software ]]; then run_tests=1; fi
             update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" \
@@ -131,6 +130,7 @@ run_independent_step() {
                     if (( ! burn_phase_only )); then save_options; fi
                     stage tests
                     run_stress_tests
+                    if (( dependency_failed )); then rc=2; fi
                     if [[ $inspection_type == software ]] && (( ! burn_phase_only )); then
                         collect_log_bundle
                     fi

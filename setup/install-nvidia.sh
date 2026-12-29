@@ -173,7 +173,15 @@ refresh_ubuntu_repositories() {
     local distro keyring packages
     if (( apt_indexes_ready )); then return 0; fi
     apt-get -o APT::Update::Error-Mode=any update >&2 || die 'Could not refresh the APT package indexes.'
-    packages=$(cuda_version_candidates) || die 'Could not query CUDA Toolkit versions.'
+    if (( install_cuda )); then
+        packages=$(cuda_version_candidates) || die 'Could not query CUDA Toolkit versions.'
+    elif [[ $requested_driver == *-server* ]]; then
+        # Canonical server drivers do not need the NVIDIA repository.
+        apt_indexes_ready=1
+        return 0
+    else
+        packages=$(available_driver_versions open 1) || die 'Could not query NVIDIA Open drivers.'
+    fi
     if [[ -z $packages ]]; then
         if [[ $ID == linuxmint ]]; then distro=ubuntu2204; else distro=ubuntu${VERSION_ID/./}; fi
         keyring=$(mktemp --suffix=.deb) || die 'Could not allocate the CUDA keyring package.'
@@ -325,7 +333,11 @@ install_ubuntu() (
         [[ -n $toolkit_version ]] || die "$toolkit version ${toolkit_target:-$cuda} is unavailable in the configured APT repositories."
         if [[ -n $toolkit_target ]]; then toolkit_package=$toolkit=$toolkit_version; fi
     fi
-    if [[ -n $driver_target || -n $toolkit_target ]]; then apt_options+=(--allow-downgrades); fi
+    if (( ! install_cuda )); then
+        apt_options+=(--no-remove --no-install-recommends)
+    elif [[ -n $driver_target || -n $toolkit_target ]]; then
+        apt_options+=(--allow-downgrades)
+    fi
     if [[ $(dpkg-query -W -f='${Status}' "$headers" 2>/dev/null || :) != 'install ok installed' ]]; then
         [[ -n $(apt_repo_version "$headers") ]] ||
             die "No $headers in the configured APT repositories for the running kernel."
@@ -401,6 +413,9 @@ install_el9() {
         [[ $enabled == *'No matching Modules to list'* ]] || die "$enabled"
     }
     active=$(awk '$1 == "nvidia-driver" && /\[e\]/ {print $2}' <<< "$enabled")
+    if [[ -n $active && $active != "$stream" ]] && (( ! install_cuda )); then
+        die "Stream $active is already enabled. Driver-only installation will not switch streams."
+    fi
     if [[ -n $active && $active != "$stream" && -n $driver_target ]]; then
         die "Stream $active is enabled. Switch to $stream separately before requesting an exact driver version."
     fi

@@ -635,6 +635,7 @@ run_burnin() {
     active=()
 
     if (( burn_rc || cpu_rc || mem_rc || disk_rc )); then status=error; fi
+    if (( ${dependency_failed:-0} )); then status=error; fi
     if [[ -n ${accel_skip_notes:-} ]]; then
         extra+=$'\n'"$accel_skip_notes"
         printf '%s\n' "$accel_skip_notes" >&2
@@ -945,7 +946,10 @@ run_stress_tests() {
                 fi
                 continue
             fi
-            # 버닝 도구는 prepare 단계에서 준비한다. collect처럼 설치하지 않는 모드에서 도구가 없으면 그 장치만 생략.
+            if [[ -n ${unavailable_vendors[$vendor]:-} ]]; then
+                accel_skip_notes+="${accel_skip_notes:+$'\n'}${unavailable_vendors[$vendor]}"
+                continue
+            fi
             if ! accel_call "$vendor" burn_tool_ready; then
                 note="$(accel_call "$vendor" label) 버닝 도구가 없어 이 장치의 버닝을 생략했습니다."
                 printf '%s\n' "$note" >&2

@@ -41,17 +41,25 @@ inspection_status() {
         detail=
         case "$stage_name" in
             prepare) label='검수 준비' ;;
+            factory_prepare) label='신규 장비 드라이버 및 OS 설정 확인' ;;
+            test_prepare) label='시험 도구 및 부하 대상 확인' ;;
             installing)
                 label='드라이버 및 검수 도구 설치'
                 if [[ -r $path/raw/setup.log ]]; then detail=$(tail -n 1 "$path/raw/setup.log"); fi ;;
             awaiting_reboot)
-                if [[ $(jq -r '.setup_boot_id' "$file") == "$(boot_id)" ]]; then
+                local saved_boot current_boot reason
+                reason=$(jq -r '.reboot_reasons // ""' "$file")
+                if ! saved_boot=$(jq -er '.setup_boot_id | strings | select(length>0)' "$file") ||
+                    ! current_boot=$(boot_id) || [[ -z $current_boot ]]; then
+                    label='재부팅 여부 확인 불가'
+                elif [[ $saved_boot == "$current_boot" ]]; then
                     label='설치 완료 · 재부팅 필요'
                     detail='재부팅한 뒤 같은 검수 명령을 다시 실행하세요.'
                 else
                     label='재부팅 완료 · 수동 재개 대기'
                     detail='서버에서 같은 검수 명령을 다시 실행하세요.'
-                fi ;;
+                fi
+                if [[ -n $reason ]]; then detail="사유: $reason${detail:+$'\n'}$detail"; fi ;;
             baseline) label='하드웨어·시스템 설정 수집' ;;
             tests)
                 label='부하 및 개별 시험 진행'
@@ -61,6 +69,9 @@ inspection_status() {
             final_logs) label='검수 로그 및 첨부 파일 수집' ;;
             exporting) label='검수 자료 생성' ;;
             export_failed) label='HW·SW 검수 자료 생성 실패' ;;
+            tests_failed)
+                label='시험 오류 또는 중단 · 결과 확인 필요'
+                detail=$(jq -r '.failed_tests // ""' "$file") ;;
             ready_for_review) label='결과 확인 가능' ;;
             step_complete)
                 if jq -e '.steps[.last_step].status=="error"' "$file" >/dev/null; then
@@ -86,7 +97,7 @@ inspection_status() {
             previous=$snapshot
         fi
         if (( ! follow )); then return 0; fi
-        case "$stage_name" in awaiting_reboot|ready_for_review|export_failed|step_complete|step_failed|blocked|interrupted) return 0 ;; esac
+        case "$stage_name" in awaiting_reboot|tests_failed|ready_for_review|export_failed|step_complete|step_failed|blocked|interrupted) return 0 ;; esac
         sleep 2
     done
 }

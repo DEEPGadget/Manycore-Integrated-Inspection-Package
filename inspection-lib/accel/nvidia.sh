@@ -5,7 +5,11 @@ accel_nvidia_label() { printf 'NVIDIA\n'; }
 accel_nvidia_thermal_source() { printf 'GPU\n'; }
 accel_nvidia_pci_match() { printf '%s\n' '$3 ~ /^10de:/ && $2 ~ /^(0300|0302|0380|1200):$/'; }
 
-accel_nvidia_driver_ready() { timeout -k 2 15 nvidia-smi -L >/dev/null 2>&1; }
+accel_nvidia_driver_ready() {
+    local devices
+    devices=$(LC_ALL=C timeout -k 2 15 nvidia-smi -L 2>/dev/null) || return 1
+    grep -Eq '^GPU [0-9]+:' <<< "$devices"
+}
 
 # <mode>: full = 드라이버·CUDA·NCCL(검수 설치 기본), burn = 드라이버·CUDA(버닝용, NCCL 제외), driver = 드라이버만
 # 뒤 인자가 있으면(setup-inspection의 --no-cuda, 버전 등) 그대로 넘긴다.
@@ -13,14 +17,12 @@ accel_nvidia_install_driver() {
     local mode=$1
     shift
     local -a flags=(--non-interactive)
-    if (( $# )); then
-        flags+=("$@")
-    else
-        case "$mode" in
-            burn) flags+=(--no-nccl) ;;
-            driver) flags+=(--no-cuda) ;;
-        esac
+    if [[ $mode == driver ]]; then
+        flags+=(--no-cuda)
+    elif [[ $mode == burn && $# == 0 ]]; then
+        flags+=(--no-nccl)
     fi
+    flags+=("$@")
     accel_run_setup install-nvidia.sh "${flags[@]}" || return
     if ! accel_nvidia_driver_ready; then modprobe nvidia >/dev/null 2>&1 || :; fi
 }

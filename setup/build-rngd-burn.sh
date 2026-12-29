@@ -3,10 +3,17 @@
 furiosa_opt_revision=96cfc0681d1f88758e2cdac05267943eddb4e01c
 
 provision_rngd_burn() {
-    local tools=$1 raw=$2 rc=0
-    mkdir -p -- "$tools/home" || return
-    run_command_live 7200 "$raw" "$tools/setup.stderr" env GIT_TERMINAL_PROMPT=0 "HOME=$tools/home" \
-        "CARGO_HOME=$tools/home/.cargo" "RUSTUP_HOME=$tools/home/.rustup" "PATH=$tools/home/.cargo/bin:$PATH" \
+    local tools=$1 raw=$2 root=${3:-} rc=0 build_path=$PATH
+    local -a prefix=()
+    if [[ -n $root ]]; then
+        # Rust needs /proc/self/exe. Only mount proc for the private PID/mount namespace.
+        [[ $root == /* && $root != / && $tools == "/rngd-tools-$rngd_build_revision-$furiosa_opt_revision" ]] || return 2
+        build_path=/usr/sbin:/usr/bin:/sbin:/bin
+        prefix=(unshare --pid --fork --kill-child --mount-proc="$root/proc" chroot "$root" /usr/bin/env -i PATH="$build_path")
+    fi
+    mkdir -p -- "$root$tools/home" || return
+    run_command_live 7200 "$raw" "$root$tools/setup.stderr" "${prefix[@]}" env GIT_TERMINAL_PROMPT=0 "HOME=$tools/home" \
+        "CARGO_HOME=$tools/home/.cargo" "RUSTUP_HOME=$tools/home/.rustup" "PATH=$tools/home/.cargo/bin:$build_path" \
         bash -euo pipefail -c '
             tools=$1
             checkout() {
@@ -40,7 +47,7 @@ provision_rngd_burn() {
             CARGO_TARGET_DIR=target/npu cargo furiosa-opt build --bin npu_burn --release
             test -x target/npu/release/npu_burn
         ' bash "$tools" "$furiosa_opt_revision" "$rngd_build_revision" || rc=$?
-    cat "$tools/setup.stderr" >> "$raw" || return
+    cat "$root$tools/setup.stderr" >> "$raw" || return
     return "$rc"
 }
 

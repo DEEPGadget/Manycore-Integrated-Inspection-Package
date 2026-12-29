@@ -74,12 +74,24 @@ When it finishes, open `result/inspection_SN001/hardware/`. Compare the inventor
 ### Check a new server's software
 
 ```bash
-bash run-inspection.sh --sn SN001 --inspection-type software --release-type new
+sudo ./run-inspection.sh run --sn SN001 --type software --release new --fio-profile readonly
 ```
 
-The command prepares inspection tools in the checkout, checks existing drivers, records inventory, runs the tests, and gathers diagnostic logs. It can reuse a matching preparation from an earlier run. To request host installation of a specific NVIDIA driver or CUDA version, pass `--host-setup` with `--driver VERSION` or `--cuda VERSION`.
+`run` requires an explicit release type. **Only `run --release new` for a software inspection** allows automatic missing-driver installation and approved host configuration. Working drivers are not replaced. The controller handles detected vendors sequentially within one foreground job, without a reboot between vendors. No inspection command automatically enables Docker, updates firmware, or reboots the server. The legacy `start` entry point (including a command with no verb) does not opt into host changes.
 
-To use a server you have already prepared, add `--skip-install`. The existing drivers and test tools must be ready. To include Docker in a new software installation, add `--host-setup --install-docker`. On a server with an NVIDIA GPU, the same flag installs NVIDIA Container Toolkit (`nvidia-ctk`) and configures the Docker runtime.
+For isolated tools and workloads, no prior `step prepare` is required. Use `--skip-install` with `start` only when the necessary tools are already available. Use `--no-nccl` to skip automatic NCCL setup and testing, or `--no-cuda` to disable both CUDA and NCCL provisioning. An explicit `--nccl FILE` overrides the NCCL test exclusion.
+
+### Install, configure, and run independently
+
+```bash
+sudo ./run-inspection.sh platform info
+sudo ./run-inspection.sh install common
+sudo ./run-inspection.sh check burn
+sudo ./run-inspection.sh burn gpu --sn SN001 --burn-seconds 60
+sudo ./run-inspection.sh config show
+```
+
+`install` with no target prepares the detected system, including missing host drivers; `install driver` processes all detected vendors without installing CUDA or NCCL. `install driver nvidia` limits the request to one vendor. `install cuda`, `install nccl`, `install gadget-burn`, `install nccl-tests` and `install burnin` prepare user-space components in the checkout. An unavailable dependency is reported, not silently installed on the host. `config` is separate; review `config diff` before explicitly applying a change. Run `check` to inspect readiness without provisioning. `burn` starts a real load and never changes drivers or host settings. It requires existing working drivers; failed accelerator preparation must not count as a passed accelerator test.
 
 ### Check a server after an upgrade or repair
 
@@ -90,11 +102,11 @@ bash run-inspection.sh --sn SN001 --inspection-type software --release-type add
 bash run-inspection.sh --sn SN001 --inspection-type software --release-type rma
 ```
 
-Both commands use the existing software and default to `no-disk`. They still inventory the drives. The default skips NVMe load testing.
+Both commands keep host drivers and settings, prepare isolated inspection tools and default to `no-disk`. They still inventory the drives. The default skips NVMe load testing.
 
 ### Reboot and continue when prompted
 
-If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot the server, reconnect, and run the same `start` command with the same S/N and result location. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
+If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot manually, reconnect, and run `sudo ./run-inspection.sh resume` or repeat the same `run` command with the same S/N and result location. If there are multiple pending runs, specify the manifest. No systemd resume service runs in the background. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
 
 ```bash
 sudo bash run-inspection.sh resume /absolute/path/to/manifest.json
@@ -133,7 +145,7 @@ Use this workflow when you want to finish preparation separately or rerun diagno
 
 | Stage | What it does |
 | --- | --- |
-| `prepare` | Prepares drivers and tools for a new release. If it requests a reboot, reboot before running the tests. |
+| `prepare` | Optional isolated tool and build preparation. It does not install host drivers or apply OS settings. |
 | `baseline` | Records the hardware inventory and operating system settings. |
 | `tests` | Runs the selected burn-in and applicable GPU communication tests, then collects software diagnostic attachments. |
 | `logs` | Refreshes final diagnostic logs. It preserves existing temperature attachments. |
@@ -145,7 +157,7 @@ bash run-inspection.sh step tests --sn SN001 --inspection-type software --releas
 bash run-inspection.sh step logs --sn SN001 --inspection-type software --release-type new
 ```
 
-If Tenstorrent firmware preparation was deferred until after a reboot, rerun `step prepare` after booting or proceed to `step tests` to complete it before burn-in. For routine log refreshes, `step logs` can also run by itself and publishes the `software/` link for accessing those logs.
+For routine log refreshes, `step logs` can also run by itself and publishes the `software/` link for accessing those logs.
 
 ## Choose the load and duration
 
@@ -180,9 +192,9 @@ For a new server on the `full` profile, the root NVMe is tested with a temporary
 
 The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent. By default it runs one hour of accelerator load and then collects idle temperatures for 60 seconds. It uses fixed stop thresholds of **70°C for accelerators, 105°C for the CPU, and 85°C for DIMMs**. The temperature override options above are not supported by `initial`.
 
-If a detected accelerator has no working driver, `initial` installs it first with the matching `setup/` script (for NVIDIA with a burn-in, CUDA without NCCL). Before a burn-in it also prepares missing burn-in tools (`rngd-burn` for RNGD, TT-Burnin for Tenstorrent, CUDA for NVIDIA), even if the driver was already installed. `--no-burn` skips the burn-in tools.
+`initial` uses existing drivers. Pass `--install-drivers` only to explicitly allow missing driver installation. `--no-burn` skips the burn-in tools.
 
-All detected accelerators run their load at the same time on one in-place dashboard. While the load runs, the PCIe link of each accelerator is measured; the generation and width are printed at the end and saved as `pcie-link.txt` (`확인 필요` when below the device maximum). If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting. Use `--no-driver-install` to turn this off.
+All detected accelerators run their load at the same time on one in-place dashboard. While the load runs, the PCIe link of each accelerator is measured; the generation and width are printed at the end and saved as `pcie-link.txt` (`확인 필요` when below the device maximum). If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting.
 
 ```bash
 bash run-inspection.sh initial --burn-seconds 30
@@ -262,7 +274,7 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 - To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
 - Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
-- A new software `start` (x86-64 Ubuntu or Rocky Linux 9) installs inspection tools under checkout-local `.tmp/isolated-root/` by default; `--isolate-packages` explicitly selects this path. It uses existing host drivers and does not install CUDA, drivers, or vendor burn-in packages. NVIDIA burn-in reuses a prepared `gadget-burn` or builds it with the existing CUDA compiler and build tools. If it cannot prepare NVIDIA burn-in, it records the reason without blocking other load targets. Use `--host-setup` to explicitly select the older host installation workflow. See the [isolation design](docs/inspection-tool-isolation.md) for details.
+- Isolated tools live under `.tmp/isolated-root/` in the checkout. The platform validates the environment before reuse. Keep this checkout on persistent storage and do not remove it during a run. See the [isolation design](docs/inspection-tool-isolation.md). `--host-setup`, `--setup`, `--install-docker`, `--driver`, and `--cuda` are not supported inspection options.
 - Use `bash run-inspection.sh --help` or `bash run-inspection.sh initial --help` for the full option lists. The `setup/` directory contains installers and `inspection-lib/` contains the inspection stages and diagnostics.
 
 ## Standalone inspection commands
@@ -271,12 +283,16 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 
 | Operation | Standalone script | Integrated command |
 | --- | --- | --- |
+| Install components | `inspection-lib/install.sh` | `install` |
+| System configuration | `inspection-lib/config.sh` | `config` |
+| Readiness | `inspection-lib/check.sh` | `check` |
+| Re-export existing inspection JSON | `inspection-lib/inspection-data.sh` | `report` |
 | Full inspection | `inspection-lib/workflow.sh` | `start` |
 | Resume after reboot | `inspection-lib/workflow.sh resume` | `resume` |
 | Check platform / install isolated inspection tools | `inspection-lib/platform.sh info` / `install` | `platform info` / `platform install` |
 | Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `prepare-tools` |
 | Initial accelerator inspection | `inspection-lib/initial-inspection.sh` | `initial` |
-| Host preparation | `inspection-lib/setup.sh` | `step prepare` |
+| Optional isolated preparation | `inspection-lib/setup.sh` | `step prepare` |
 | Hardware inventory | `inspection-lib/collect.sh` | `step baseline` |
 | Burn-in and communication tests | `inspection-lib/stress-tests.sh` | `step tests` |
 | Final diagnostic archive | `inspection-lib/log-bundle.sh` | `step logs` |
@@ -286,4 +302,4 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 
 The runtime helper libraries in `inspection-lib/` support these operations; only the entry points above are standalone commands.
 
-On Ubuntu, the first isolated preparation downloads Ubuntu Base once into `.tmp/isolated-root/cache/`. Later runs verify and reuse that archive while creating a fresh run directory. If the archive is corrupt, preparation downloads and verifies a replacement. APT still needs access to package repositories. Rocky Linux does not use an Ubuntu Base archive.
+On Ubuntu, the first isolated preparation downloads Ubuntu Base once into `.tmp/isolated-root/cache/`. Later runs validate the existing tool environment and reuse the verified archive when a new root is needed. If the archive is corrupt, preparation downloads and verifies a replacement. APT still needs access to package repositories. Rocky Linux does not use an Ubuntu Base archive.

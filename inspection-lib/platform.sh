@@ -40,23 +40,43 @@ platform_inspection_packages() {
 }
 
 platform_install_tools() {
-    local platform version arch family
-    read -r platform version arch family < <(platform_detect isolated) || return 2
-    printf '검수 도구 설치 · %s %s %s · %s · 격리 전용\n' "$platform" "$version" "$arch" "$family" >&2
-    prepare_isolated_tools "$1" "$family" "$version" || return
-    export MANYCORE_ISOLATED_PACKAGES=1
+    isolated_open install || return
+    prepare_isolated_tools "$1" || return
+    isolated_activate
+}
+
+# Read-only lookup for status/resume, including machines without host jq.
+platform_use_existing() {
+    local held=${isolated_work_fd:-}
+    isolated_open existing || return
+    if ! isolated_probe_tool jq >/dev/null; then
+        if [[ -z $held ]]; then
+            exec {isolated_work_fd}<&- {isolated_base_fd}<&-
+            unset isolated_work_fd isolated_base_fd isolated_family isolated_version
+            isolated_work=
+        fi
+        return 1
+    fi
+    isolated_activate
 }
 
 platform_cli() {
-    local usage='사용 형식: bash run-inspection.sh platform {info|install [--burning PROFILE]}'
-    case ${1:-info} in
-        -h|--help) printf '%s\n' "$usage" 'info: 격리 설치 지원 여부 확인. install: 검수 도구만 격리 설치 (호스트 설치·드라이버 변경 없음).' ;;
-        info) (( $# <= 1 )) || { printf '%s\n' "$usage" >&2; return 2; }; platform_detect isolated ;;
-        install)
-            shift
-            if (( $# != 0 )) && [[ $# != 2 || $1 != --burning ]]; then
+    local usage='사용 형식: bash run-inspection.sh platform {info|status|init|install|clean|reset} [--burning PROFILE]'
+    local action=${1-info}
+    if (( $# )); then shift; fi
+    case $action in
+        -h|--help) printf '%s\n' "$usage" \
+            'info: 지원 환경 확인. status: 설치 없이 패키지·도구 버전 확인 (기본 off).' \
+            'init/install: 격리 도구 준비·재사용. status/init/install만 --burning 지원.' \
+            'clean/reset: 현재 환경 삭제 (사용 중 거부, Ubuntu Base 캐시 유지).' ;;
+        info|clean|reset)
+            (( $# == 0 )) || { printf '%s\n' "$usage" >&2; return 2; }
+            if [[ $action == info ]]; then platform_detect isolated; else isolated_clean; fi ;;
+        status|init|install)
+            if (( $# != 0 )) && [[ $# != 2 || $1 != --burning || -z $2 ]]; then
                 printf '%s\n' "$usage" >&2; return 2
             fi
+            if [[ $action == status ]]; then isolated_status "${2-off}"; return; fi
             exec bash "$script_dir/run-inspection.sh" prepare-tools "$@" ;;
         *) printf '%s\n' "$usage" >&2; return 2 ;;
     esac
@@ -65,5 +85,5 @@ platform_cli() {
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     set -euo pipefail
     script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-    platform_cli "$@"
+    exec bash "$script_dir/run-inspection.sh" platform "$@"
 fi

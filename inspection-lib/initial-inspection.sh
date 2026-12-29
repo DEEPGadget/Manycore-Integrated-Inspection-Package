@@ -116,36 +116,6 @@ collect_inspection_diagnostics() (
     return "$status"
 )
 
-# 드라이버가 동작하지 않는 가속기만 어댑터로 설치한다. 버닝 도구는 버닝 준비 단계(prepare_tests)에서 같은 어댑터로 준비한다.
-ensure_initial_drivers() {
-    local profile=$1 vendor label rc=0 mode=burn
-    local -a missing=() not_loaded=()
-    if [[ $profile == off ]]; then mode=driver; fi
-    while IFS= read -r vendor; do
-        [[ -n $vendor ]] || continue
-        accel_call "$vendor" driver_ready || missing+=("$vendor")
-    done < <(accel_present)
-    (( ${#missing[@]} )) || return 0
-    printf '드라이버 미설치 감지 · %s · 자동 설치를 시작합니다.\n' "${missing[*]}" >&2
-    for vendor in "${missing[@]}"; do
-        label=$(accel_call "$vendor" label)
-        printf '\n[%s 드라이버 설치]\n' "$label" >&2
-        if ! accel_call "$vendor" install_driver "$mode"; then
-            printf '%s 드라이버 설치 실패 · 위 설치 로그를 확인하세요.\n' "$label" >&2
-            rc=2
-            continue
-        fi
-        accel_call "$vendor" driver_ready || not_loaded+=("$label")
-    done
-    (( ! rc )) || return "$rc"
-    if (( ${#not_loaded[@]} )); then
-        printf '드라이버 설치 완료 · 현재 부팅에서 %s 장치를 아직 사용할 수 없습니다.\n' "${not_loaded[*]}" >&2
-        printf '서버를 재부팅한 뒤 같은 초기검수 명령을 다시 실행하세요.\n' >&2
-        return 3
-    fi
-    printf '드라이버 설치 완료 · 초기검수를 계속합니다.\n' >&2
-}
-
 # 버닝 중 측정한 12_pcie 결과에서 가속기 링크 세대·폭만 뽑아 요약한다. 최대보다 낮으면 "확인 필요".
 initial_pcie_summary() {
     local log=$1 addresses
@@ -185,11 +155,11 @@ initial_inspection_usage() {
   --burn-seconds N   버닝 시간 (기본 3600초)
   --idle-seconds N   버닝 후 유휴 온도 수집 60~600초 (기본 60초)
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
-  --no-driver-install  드라이버가 없어도 자동 설치하지 않음
+  --install-drivers  누락 드라이버 설치 허용 (기본은 기존 드라이버만 사용)
 
   NVIDIA GPU, Furiosa RNGD, Tenstorrent (inspection-lib/accel/ 어댑터)를 PCI에서 자동 감지합니다.
   RNGD와 Tenstorrent는 전체 칩을 시험합니다.
-  드라이버가 없으면 자동 설치합니다 (NVIDIA는 버닝 시 CUDA 포함). 설치 후 장치가 잡히지 않으면
+  --install-drivers 지정 시에만 누락된 드라이버를 설치합니다. 설치 후 장치가 잡히지 않으면
   재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
   버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
   온도 한계: 가속기 70°C · CPU 105°C · DIMM 85°C. 초기검수에서는 온도 옵션을 따로 받지 않습니다.
@@ -226,7 +196,7 @@ run_initial_inspection() {
     local -a args=("$@")
     local seconds=3600 idle_seconds=60 profile=gpu-only burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
     local selected_gpus=all initial_result_key initial_result_dir accelerators initial_tmp_dir=
-    local nvidia=0 nvidia_serials= inventory_rc=0 install_drivers=1
+    local nvidia=0 nvidia_serials= inventory_rc=0 install_drivers=0
     while (( $# )); do
         case "$1" in
             -h|--help) initial_inspection_usage; return 0 ;;
@@ -256,13 +226,14 @@ run_initial_inspection() {
                 shift ;;
             --no-burn) profile=off ;;
             --no-driver-install) install_drivers=0 ;;
+            --install-drivers) install_drivers=1 ;;
             *) initial_inspection_usage >&2; return 2 ;;
         esac
         shift
     done
     if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" initial "${args[@]}"; fi
     accelerators=$(detect_accelerators) || return
-    if (( install_drivers )); then ensure_initial_drivers "$profile" || return; fi
+    if (( install_drivers )); then ensure_host_drivers all || return; fi
     if has_accelerator nvidia; then
         nvidia=1
         nvidia_serials=$(initial_nvidia_serials "$selected_gpus") || return

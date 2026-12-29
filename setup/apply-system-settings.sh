@@ -1,5 +1,23 @@
 #!/usr/bin/env bash
-set -euo pipefail
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then set -euo pipefail; fi
+
+_config_updates_template() {
+    cat <<'APT'
+APT::Periodic::Enable "0";
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Download-Upgradeable-Packages "0";
+APT::Periodic::Unattended-Upgrade "0";
+APT::Periodic::AutocleanInterval "0";
+APT
+}
+
+_config_grub_template() {
+    cat <<'GRUB'
+# Replace only the two settings owned by MANYCORE inspection.
+GRUB_CMDLINE_LINUX="$(printf '%s\n' "${GRUB_CMDLINE_LINUX:-}" | sed -E 's/(^|[[:space:]])(iommu|pcie_aspm)=[^[:space:]]*/\1/g') iommu=pt pcie_aspm=off"
+GRUB_CMDLINE_LINUX_DEFAULT="$(printf '%s\n' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" | sed -E 's/(^|[[:space:]])(iommu|pcie_aspm)=[^[:space:]]*/\1/g')"
+GRUB
+}
 
 configure_updates() {
     local unit attempt periodic
@@ -12,13 +30,7 @@ configure_updates() {
         (
             pending=$(mktemp -- /etc/apt/apt.conf.d/.manycore-periodic.XXXXXXXX)
             trap 'rm -f -- "$pending"' EXIT
-            cat > "$pending" <<'APT'
-APT::Periodic::Enable "0";
-APT::Periodic::Update-Package-Lists "0";
-APT::Periodic::Download-Upgradeable-Packages "0";
-APT::Periodic::Unattended-Upgrade "0";
-APT::Periodic::AutocleanInterval "0";
-APT
+            _config_updates_template > "$pending"
             chmod 0644 -- "$pending"
             mv -fT -- "$pending" /etc/apt/apt.conf.d/99-disable-auto-upgrades
         )
@@ -46,11 +58,7 @@ APT
 configure_grub() {
     if command -v update-grub >/dev/null; then
         install -d -m 0755 /etc/default/grub.d
-        cat > /etc/default/grub.d/99-manycore-inspection.cfg <<'GRUB'
-# Replace only the two settings owned by MANYCORE inspection.
-GRUB_CMDLINE_LINUX="$(printf '%s\n' "${GRUB_CMDLINE_LINUX:-}" | sed -E 's/(^|[[:space:]])(iommu|pcie_aspm)=[^[:space:]]*/\1/g') iommu=pt pcie_aspm=off"
-GRUB_CMDLINE_LINUX_DEFAULT="$(printf '%s\n' "${GRUB_CMDLINE_LINUX_DEFAULT:-}" | sed -E 's/(^|[[:space:]])(iommu|pcie_aspm)=[^[:space:]]*/\1/g')"
-GRUB
+        _config_grub_template > /etc/default/grub.d/99-manycore-inspection.cfg
         sh -n /etc/default/grub.d/99-manycore-inspection.cfg
         update-grub
     elif command -v grubby >/dev/null; then

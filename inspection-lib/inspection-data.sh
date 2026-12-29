@@ -378,3 +378,7 @@ publish_inspection_outputs() {
     fi
     printf '검수 자료 %s\n실행 이력 %s\n' "$case_dir/$inspection_type" "$run_dir" >&2
 }
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" report "$@"
+fi

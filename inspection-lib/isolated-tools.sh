@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Installs tools into a disposable filesystem, never the host package database.
+# Installs tools into a persistent platform-specific filesystem, never the host package database.
 isolated_ubuntu_archive() (
     local cache=$1 name=$2 digest=$3 url=$4 archive actual temporary= lock
-    [[ ! -L $cache ]] && mkdir -m 700 -p -- "$cache" && check_root_path "$cache" || {
+    [[ ! -L $cache ]] && mkdir -m 700 -p -- "$cache" && isolated_safe "$cache" || {
         printf '관리자 소유의 격리 설치 캐시를 확인하세요: %s\n' "$cache" >&2
         return 2
     }
@@ -10,7 +10,7 @@ isolated_ubuntu_archive() (
     exec {lock}< "$cache" && flock -x "$lock" || return
     archive="$cache/$name"
     if [[ -e $archive || -L $archive ]]; then
-        [[ -f $archive ]] && check_root_path "$archive" || {
+        [[ -f $archive ]] && isolated_safe "$archive" || {
             printf '격리 설치 캐시 파일이 안전하지 않습니다: %s\n' "$archive" >&2
             return 2
         }
@@ -44,7 +44,6 @@ isolated_ubuntu_archive() (
 
 isolated_ubuntu_root() {
     local root=$1 version=$2 image digest name url archive
-    shift 2
     case "$version" in
         22.04) image=22.04.5; digest=242cd8898b33ea806ef5f13b1076ed7c76f9f989d18384452f7166692438ff1a ;;
         24.04) image=24.04.5; digest=e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86 ;;
@@ -66,72 +65,331 @@ isolated_ubuntu_root() {
     done
     printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d" || return
     chmod 755 -- "$root/usr/sbin/policy-rc.d" || return
-    chroot "$root" apt-get -o APT::Update::Error-Mode=any -qq update || return
-    DEBIAN_FRONTEND=noninteractive chroot "$root" apt-get install -y -qq --no-install-recommends "$@"
 }
 
-prepare_isolated_tools() {
-    local profile=$1 parent="$script_dir/.tmp" base root loader libpaths name dir tool found family=$2 version=$3
-    local tools
-    local -a packages
-    tools=$(platform_inspection_packages "$family" "$profile" "$fio_bin") || return
-    mapfile -t packages <<< "$tools"
-    packages+=(jq)
+# Never accept lock descriptors or a root location from the environment.
+unset isolated_base_fd isolated_work_fd isolated_exclusive isolated_family isolated_version
 
-    [[ ! -L $parent ]] && mkdir -p -- "$parent" || return
-    base="$parent/isolated-root"
-    [[ ! -L $base ]] && mkdir -m 755 -p -- "$base" && check_root_path "$base" || {
-        printf '관리자 소유 격리 경로를 확인하세요: %s\n' "$base" >&2
-        return 2
+isolated_safe() {
+    local path=$1 mode
+    [[ ! -L $path && -e $path && $(stat -c %u -- "$path") == 0 ]] || return 1
+    mode=$(stat -c %a -- "$path") || return
+    (( (8#$mode & 8#22) == 0 )) || return 1
+    [[ -d $path || ( -f $path && $(stat -c %h -- "$path") == 1 ) ]]
+}
+
+isolated_unmounted() {
+    local point rest seen=
+    local IFS=' '
+    while read -r _ _ _ _ point rest; do
+        seen=1
+        printf -v point '%b' "$point"
+        if [[ $point == "$1" || $point == "$1/"* ]]; then
+            printf '격리 경로에 마운트가 있습니다: %s\n' "$point" >&2
+            return 2
+        fi
+    done < /proc/self/mountinfo || return 2
+    [[ $seen ]]
+}
+
+isolated_dir() {
+    local path=$1 action=$2
+    if [[ ! -e $path && ! -L $path ]]; then
+        [[ $action == install ]] || return 1
+        mkdir -p -m 755 -- "$path" || return 2
+    fi
+    [[ -d $path ]] && isolated_safe "$path" || {
+        printf '관리자 소유 격리 경로를 확인하세요: %s\n' "$path" >&2; return 2
     }
-    isolated_work=$(mktemp -d -- "$base/run.XXXXXXXX") || return
-    chmod 755 -- "$isolated_work" || return
-    root="$isolated_work/root"
-    mkdir -m 755 -- "$root" "$isolated_work/bin" || return
-    printf '검수 패키지 격리 설치 · %s\n' "$root" >&2
-    case "$family" in
+}
+
+# The parent directory is never removed. Its shared lease protects even the
+# non-atomic flock conversion on the environment directory from concurrent clean.
+isolated_open() {
+    local action=$1 id version arch family base="$script_dir/.tmp/isolated-root" work path rc
+    local parent_fd work_fd mode=-s
+    read -r id version arch family < <(platform_detect isolated) || return 2
+    [[ $version =~ ^[0-9]+(\.[0-9]+)*$ && $id =~ ^[a-z]+$ && $arch == x86_64 ]] || return 2
+    work="$base/$id-$version-$arch"
+    if [[ -n ${isolated_work_fd:-} ]]; then
+        [[ $action != clean && ${isolated_work:-} == "$work" ]] || return 2
+        return 0
+    fi
+    # The checkout may belong to the operator invoking sudo. Only the managed
+    # environment below it may supply executable wrappers and must be root-owned.
+    [[ $script_dir == /* && $(realpath -e -- "$script_dir") == "$script_dir" && $script_dir != *:* ]] || return 2
+    local owner=${SUDO_UID:-$EUID}
+    [[ $owner =~ ^[0-9]+$ ]] || return 2
+    for path in "$script_dir" "$script_dir/.tmp"; do
+        if [[ ! -e $path && ! -L $path && $path != "$script_dir" ]]; then
+            [[ $action == install ]] || return 1
+            mkdir -m 755 -- "$path" || return 2
+        fi
+        [[ -d $path && ! -L $path ]] && { isolated_safe "$path" || check_result_path "$path" "$owner"; } || {
+            printf '격리 환경 상위 디렉터리 소유권·권한 확인 필요: %s\n' "$path" >&2; return 2;
+        }
+    done
+    if [[ $action == install || $action == clean ]]; then (( EUID == 0 )) || return 2; fi
+    isolated_dir "$base" "$action" || return
+    [[ $action != clean ]] || mode=-xn
+    exec {parent_fd}< "$base" || return 2
+    if ! flock "$mode" "$parent_fd"; then
+        exec {parent_fd}<&-
+        printf '격리 환경 사용 중: %s\n' "$work" >&2; return 2
+    fi
+    rc=0
+    isolated_unmounted "$base" && isolated_dir "$work" "$action" || rc=$?
+    if (( !rc )); then
+        exec {work_fd}< "$work" && flock "$mode" "$work_fd" || rc=2
+    fi
+    if (( !rc )); then
+        for path in "$work/root" "$work/bin"; do
+            if [[ -e $path || -L $path ]]; then isolated_dir "$path" existing || rc=2; fi
+        done
+    fi
+    if (( rc )); then
+        if [[ -n ${work_fd:-} ]]; then exec {work_fd}<&-; fi
+        exec {parent_fd}<&-
+        return "$rc"
+    fi
+    isolated_work=$work isolated_family=$family isolated_version=$version
+    isolated_base_fd=$parent_fd isolated_work_fd=$work_fd
+}
+
+isolated_clean() (
+    local rc
+    isolated_open clean || { rc=$?; if (( rc == 1 )); then printf '격리 환경 없음\n'; return 0; fi; return "$rc"; }
+    rm -rf --one-file-system -- "$isolated_work" || return
+    printf '격리 환경 삭제 · %s\n' "$isolated_work"
+)
+
+# Use in the foreground owning shell only, before starting any load children.
+# Nested dependency installs inherit the writer lock. Never mutate under readers.
+isolated_with_exclusive() {
+    local rc=0
+    [[ -n ${isolated_work_fd:-} && $EUID == 0 ]] || return 2
+    if [[ ${isolated_exclusive:-} == 1 ]]; then "$@"; return; fi
+    local isolated_exclusive=1
+    if flock -xn "$isolated_work_fd"; then
+        isolated_unmounted "$isolated_work" && "$@" || rc=$?
+    else
+        printf '격리 환경 사용 중 · 변경 불가: %s\n' "$isolated_work" >&2
+        rc=2
+    fi
+    flock -s "$isolated_work_fd" || return 2
+    return "$rc"
+}
+
+isolated_activate() {
+    if [[ ${PATH%%:*} != "$isolated_work/bin" ]]; then export PATH="$isolated_work/bin:$PATH"; fi
+    export MANYCORE_ISOLATED_PACKAGES=1
+}
+
+isolated_package_version() {
+    local pkg=$1 value root="$isolated_work/root"
+    case $isolated_family in
         apt)
-            isolated_ubuntu_root "$root" "$version" "${packages[@]}" || return
+            value=$(chroot "$root" dpkg-query -W -f='${db:Status-Status} ${Version}' "$pkg" 2>/dev/null) || return 1
+            [[ $value == 'installed '* ]] || return 1
+            value=${value#installed } ;;
+        dnf) value=$(rpm --root "$root" -q --qf '%{VERSION}-%{RELEASE}' "$pkg" 2>/dev/null) || return 1 ;;
+        *) return 2 ;;
+    esac
+    [[ -n $value ]] || return 1
+    printf '%s\n' "$value"
+}
+
+isolated_dnf() {
+    dnf -y -q --noplugins --installroot="$isolated_work/root" --releasever=9 \
+        --disablerepo='*' --enablerepo=baseos --enablerepo=appstream \
+        --setopt=gpgcheck=1 --setopt=install_weak_deps=False "$@"
+}
+
+isolated_packages_write() (
+    local root="$isolated_work/root" pending="$isolated_work/pending" pkg operation=$1
+    local -a missing=() flags=()
+    shift
+    umask 022
+    export DEBIAN_FRONTEND=noninteractive
+    if [[ -e $pending || -L $pending ]]; then
+        isolated_dir "$pending" existing || return 2
+        if [[ $isolated_family == apt ]]; then
+            chroot "$root" dpkg --configure -a ||
+                chroot "$root" apt-get -f install --no-remove -y -qq --no-install-recommends || return
+        fi
+    fi
+    for pkg in "$@"; do
+        if [[ $operation == reinstall ]] || ! isolated_package_version "$pkg" >/dev/null; then
+            missing+=("$pkg")
+        fi
+    done
+    if (( ${#missing[@]} )); then
+        isolated_dir "$pending" install || return
+        printf '격리 패키지 %s · %s\n' "$operation" "${missing[*]}" >&2
+        case $isolated_family in
+            apt)
+                isolated_dir "$root/etc" existing || return 2
+                rm -f -- "$root/etc/resolv.conf" && install -m 644 -- /etc/resolv.conf "$root/etc/resolv.conf" || return
+                chroot "$root" apt-get -o APT::Update::Error-Mode=any -qq update || return
+                if [[ $operation == reinstall ]]; then flags+=(--reinstall); fi
+                chroot "$root" apt-get install -y -qq --no-install-recommends "${flags[@]}" "${missing[@]}" || return ;;
+            dnf) isolated_dnf "$operation" "${missing[@]}" || return ;;
+            *) return 2 ;;
+        esac
+        for pkg in "${missing[@]}"; do isolated_package_version "$pkg" >/dev/null || return 2; done
+    fi
+    if [[ -d $pending ]]; then rmdir -- "$pending" || return; fi
+)
+
+isolated_install_packages() {
+    local pkg
+    [[ -n ${isolated_work_fd:-} && $# -gt 0 ]] || return 2
+    for pkg in "$@"; do [[ $pkg =~ ^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$ ]] || return 2; done
+    if [[ ! -e $isolated_work/pending && ! -L $isolated_work/pending ]]; then
+        for pkg in "$@"; do
+            isolated_package_version "$pkg" >/dev/null || { isolated_with_exclusive isolated_packages_write install "$@"; return; }
+        done
+        return 0
+    fi
+    isolated_with_exclusive isolated_packages_write install "$@"
+}
+
+isolated_bootstrap() (
+    local root="$isolated_work/root" previous
+    umask 022
+    isolated_dir "$isolated_work/bin" install || return
+    if [[ $isolated_family == dnf ]]; then
+        isolated_dir "$root" install || return
+        isolated_install_packages bash coreutils
+        return
+    fi
+    if [[ -d $root ]]; then
+        if [[ -d $root/.base-ready ]] && isolated_safe "$root/.base-ready" &&
+            chroot "$root" dpkg-query --version >/dev/null && chroot "$root" apt-get --version >/dev/null; then
+            return 0
+        fi
+        # Never overlay a partially extracted tree, or remove it automatically.
+        previous=$(mktemp -d -- "$isolated_work/incomplete.XXXXXXXX") || return
+        mv -T -- "$root" "$previous/root" || return
+        printf '미완성 격리 루트 보존 · %s\n' "$previous" >&2
+    fi
+    mkdir -m 755 -- "$root" || return
+    isolated_ubuntu_root "$root" "$isolated_version" || return
+    mkdir -- "$root/.base-ready"
+)
+
+isolated_package_tools() {
+    case $1 in
+        nvme-cli) printf 'nvme' ;; smartmontools) printf 'smartctl' ;;
+        pciutils) printf 'lspci' ;; usbutils) printf 'lsusb' ;;
+        sysstat) printf 'sar iostat' ;; lm-sensors|lm_sensors) printf 'sensors' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+isolated_wrapper() {
+    local name=$1 root="$isolated_work/root" loader libpaths dir tool
+    case $isolated_family in
+        apt)
             loader="$root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
-            libpaths="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/ceph"
-            ;;
+            libpaths="$root/usr/lib/x86_64-linux-gnu:$root/lib/x86_64-linux-gnu:$root/usr/lib/x86_64-linux-gnu/ceph" ;;
         dnf)
-            dnf -y -q --noplugins --installroot="$root" --releasever=9 \
-                --disablerepo='*' --enablerepo=baseos --enablerepo=appstream \
-                --setopt=gpgcheck=1 --setopt=install_weak_deps=False install \
-                bash coreutils "${packages[@]}" || return
             loader="$root/usr/lib64/ld-linux-x86-64.so.2"
-            libpaths="$root/usr/lib64:$root/lib64"
-            ;;
+            libpaths="$root/usr/lib64:$root/lib64" ;;
         *) return 2 ;;
     esac
     [[ -x $loader && $(realpath -e -- "$loader") == "$root/"* ]] || return 2
-    # Run distro tools with their own libraries without replacing host paths or device nodes.
-    # They still see host files and devices; this is package isolation, not a sandbox.
-    for name in jq fio nvme stress-ng smartctl lspci lsusb dmidecode ipmitool ethtool lshw sar iostat sensors; do
-        found=
-        for dir in usr/bin usr/sbin; do
-            tool="$root/$dir/$name"
-            if [[ -x $tool && $(realpath -e -- "$tool") == "$root/"* ]]; then found=1; break; fi
-        done
-        [[ $found ]] || continue
-        printf '#!/bin/bash\nexec /usr/bin/env -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH %q --library-path %q %q "$@"\n' \
-            "$loader" "$libpaths" "$tool" > "$isolated_work/bin/$name" || return
-        chmod 755 -- "$isolated_work/bin/$name" || return
+    for dir in usr/bin usr/sbin; do
+        tool="$root/$dir/$name"
+        if [[ -x $tool && $(realpath -e -- "$tool") == "$root/"* ]]; then
+            printf '#!/bin/bash\nexec /usr/bin/env -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH %q --library-path %q %q "$@"\n' \
+                "$loader" "$libpaths" "$tool"
+            return
+        fi
     done
-    local -a required=(jq nvme sensors)
-    case "$profile" in full|no-disk|cpu-only) required+=(stress-ng) ;; esac
-    if [[ $profile == full && -z $fio_bin ]]; then required+=(fio); fi
-    for name in "${required[@]}"; do
-        [[ -x $isolated_work/bin/$name ]] || { printf '격리 실행 파일 누락: %s\n' "$name" >&2; return 2; }
-    done
-    "$isolated_work/bin/jq" -en '1 == 1' >/dev/null || return
-    "$isolated_work/bin/nvme" version >/dev/null || return
-    "$isolated_work/bin/sensors" -v >/dev/null || return
-    if [[ -x $isolated_work/bin/fio ]]; then "$isolated_work/bin/fio" --version >/dev/null || return; fi
-    if [[ -x $isolated_work/bin/stress-ng ]]; then "$isolated_work/bin/stress-ng" --version >/dev/null || return; fi
-    export PATH="$isolated_work/bin:$PATH"
+    return 2
 }
+
+isolated_probe_tool() {
+    local name=$1 tool="$isolated_work/bin/$1" flag=--version value expected
+    [[ -f $tool && -x $tool ]] && isolated_safe "$tool" || return 1
+    expected=$(isolated_wrapper "$name") || return 1
+    cmp -s -- "$tool" <(printf '%s\n' "$expected") || return 1
+    case $name in
+        nvme) flag=version ;; sensors) flag=-v ;; lshw) flag=-version ;;
+        ipmitool|sar|iostat|lsusb) flag=-V ;;
+        jq) "$tool" -en '1 == 1' >/dev/null || return 1 ;;
+    esac
+    value=$("$tool" "$flag" 2>&1) || return 1
+    [[ -n $value ]] || return 1
+    printf 'tool %s %s\n' "$name" "${value%%$'\n'*}"
+}
+
+isolated_ready() {
+    local pkg version name rc=0
+    [[ -d $isolated_work/root && -d $isolated_work/bin && ! -e $isolated_work/pending && ! -L $isolated_work/pending ]] || return 1
+    for pkg in "$@"; do
+        if version=$(isolated_package_version "$pkg"); then
+            printf 'package %s %s\n' "$pkg" "$version"
+        else
+            printf 'package %s missing\n' "$pkg"; rc=1
+        fi
+        for name in $(isolated_package_tools "$pkg"); do
+            isolated_probe_tool "$name" || { printf 'tool %s unavailable\n' "$name"; rc=1; }
+        done
+    done
+    return "$rc"
+}
+
+isolated_refresh() {
+    local pkg name tmp bin="$isolated_work/bin" attempt
+    isolated_bootstrap || return
+    isolated_install_packages "$@" || return
+    for pkg in "$@"; do
+        for name in $(isolated_package_tools "$pkg"); do
+            if [[ -e $bin/$name || -L $bin/$name ]]; then
+                [[ -f $bin/$name ]] && isolated_safe "$bin/$name" || return 2
+            fi
+            for attempt in 1 2; do
+                tmp=$(mktemp -- "$bin/.$name.XXXXXXXX") || return
+                if isolated_wrapper "$name" > "$tmp" && chmod 755 -- "$tmp" && mv -fT -- "$tmp" "$bin/$name" &&
+                    isolated_probe_tool "$name" >/dev/null; then break; fi
+                rm -f -- "$tmp" || return
+                if (( attempt == 2 )); then printf '격리 도구 실행 실패: %s\n' "$name" >&2; return 2; fi
+                isolated_packages_write reinstall "$pkg" || return
+            done
+        done
+    done
+}
+
+prepare_isolated_tools() {
+    local tools
+    local -a packages
+    tools=$(platform_inspection_packages "$isolated_family" "$1" "${fio_bin:-}") || return
+    mapfile -t packages <<< "$tools"
+    packages+=(jq)
+    if isolated_ready "${packages[@]}" >/dev/null; then
+        printf '격리 도구 재사용 · %s\n' "$isolated_work/root" >&2
+        return 0
+    fi
+    printf '격리 도구 준비 · %s\n' "$isolated_work/root" >&2
+    isolated_with_exclusive isolated_refresh "${packages[@]}"
+}
+
+isolated_status() (
+    local tools rc
+    local -a packages
+    platform_inspection_packages apt "$1" >/dev/null || return 2
+    isolated_open status || { rc=$?; if (( rc == 1 )); then printf '격리 환경 없음\n'; fi; return "$rc"; }
+    printf 'root %s\n' "$isolated_work/root"
+    tools=$(platform_inspection_packages "$isolated_family" "$1") || return
+    mapfile -t packages <<< "$tools"
+    packages+=(jq)
+    # Include tools added by earlier profiles without requiring a full install.
+    if [[ $1 != full && -x $isolated_work/bin/fio ]]; then packages+=(fio); fi
+    if [[ ( $1 == off || $1 == gpu-only ) && -x $isolated_work/bin/stress-ng ]]; then packages+=(stress-ng); fi
+    if isolated_ready "${packages[@]}"; then printf 'ready (%s)\n' "$1"; else printf 'incomplete (%s)\n' "$1"; return 1; fi
+)
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" prepare-tools "$@"

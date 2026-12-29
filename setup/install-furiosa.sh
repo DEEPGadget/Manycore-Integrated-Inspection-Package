@@ -36,14 +36,14 @@ install_furiosa_model() {
             fi
             driver=$(package_spec furiosa-driver-rngd "${2:-}") || return
             tool=$(package_spec furiosa-smi "${3:-}") || return
-            extra=(pciutils)
+            extra=()
             # 최근 Ubuntu 커널(예 7.0 HWE)은 linux-modules-extra를 따로 두지 않는다. 저장소에 있을 때만 설치한다.
             if apt-cache show "linux-modules-extra-$kernel" 2>/dev/null | grep -q '^Package:'; then
                 extra+=("linux-modules-extra-$kernel")
             else
                 printf 'linux-modules-extra-%s 패키지가 저장소에 없어 건너뜁니다.\n' "$kernel"
             fi
-            if (( ! driver_only )); then extra+=(libclang-dev gcc-aarch64-linux-gnu git); fi
+            if (( ! driver_only )); then extra+=(pciutils libclang-dev gcc-aarch64-linux-gnu git); fi
             log_secure_boot
             ;;
         warboy)
@@ -54,7 +54,8 @@ install_furiosa_model() {
             suite=warboy-jammy
             driver=$(package_spec furiosa-driver-warboy "${2:-}") || return
             tool=$(package_spec furiosa-toolkit "${3:-}") || return
-            extra=(furiosa-libnux)
+            extra=()
+            if (( ! driver_only )); then extra+=(furiosa-libnux); fi
             ;;
         *) usage >&2; return 2 ;;
     esac

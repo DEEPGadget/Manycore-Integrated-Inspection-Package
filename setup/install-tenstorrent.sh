@@ -4,11 +4,13 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../inspection-lib/execution-log.sh"
 run_with_execution_log "${BASH_SOURCE[0]}" "$@"
 
 usage() {
-    printf 'Usage: sudo bash install-tenstorrent.sh [--non-interactive] [DRIVER_VERSION] [TT_SMI_VERSION]\n'
+    printf 'Usage: sudo bash install-tenstorrent.sh [--non-interactive] [--driver-only] [DRIVER_VERSION] [TT_SMI_VERSION]\n'
     printf 'Installs the official TT-KMD (tenstorrent-dkms) and TT-SMI packages for Wormhole and Blackhole on Ubuntu 22.04/24.04 amd64.\n'
     printf 'Omit versions or use latest to install the APT candidate.\n'
 }
+driver_only=0
 if [[ ${1:-} == --non-interactive ]]; then shift; fi
+if [[ ${1:-} == --driver-only ]]; then driver_only=1; shift; fi
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 (( $# <= 2 )) || { usage >&2; exit 2; }
 
@@ -19,8 +21,18 @@ source "$script_dir/../inspection-lib/accelerators.sh"
 driver=$(package_spec tenstorrent-dkms "${1:-}")
 tool=$(package_spec tt-smi "${2:-}")
 read_npu_host
+extra=()
+if (( ! driver_only )); then extra+=(psmisc); fi
 install_npu_packages tenstorrent https://ppa.tenstorrent.com/ubuntu/ "$codename" \
-    https://ppa.tenstorrent.com/tt-pkg-key.asc manycore-tenstorrent "$driver" "$tool" psmisc
+    https://ppa.tenstorrent.com/tt-pkg-key.asc manycore-tenstorrent "$driver" "$tool" "${extra[@]}"
+
+# The host driver path needs the vendor query tool, not a second Python
+# installation, a launcher replacement or changes to an existing build cache.
+if (( driver_only )); then
+    /usr/bin/tt-smi --version || exit 2
+    if [[ ! -d /sys/module/tenstorrent ]]; then modprobe tenstorrent || :; fi
+    exit 0
+fi
 
 launcher=/usr/local/bin/tt-smi
 if smi_display_version=$(/usr/bin/tt-smi --version 2>&1); then
