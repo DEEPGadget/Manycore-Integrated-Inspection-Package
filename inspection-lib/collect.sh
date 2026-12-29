@@ -21,10 +21,10 @@ pcie_gpu_view() {
 persistence_view() { printf 'GPU | Persistence Mode\n'; csv_view; }
 # software 검수에서 persistence mode가 비활성이면 부팅 시 nvidia-smi -pm 1을 자동 적용하는
 # 유닛(setup/nvidia-persistence.service)을 설치·활성화한다. nvidia-persistenced가 간혹
-# 동작하지 않는 장비 대비가 목적이고, 호스트를 바꾸는 동작이라 software 검수이며 수집
-# 모드가 아닐 때만 시도한다. 조치 전·후 상태와 실패 사유는 24_persistence 항목에 남는다.
+# 동작하지 않는 장비 대비용. 명시적인 신규 SW run만 호스트 변경을 허용한다.
 # 인자: $1 유닛 설치 디렉터리(기본 /etc/systemd/system — 검증용 재지정 가능).
 remediate_nvidia_persistence() {
+    [[ ${factory_run:-0} == 1 && $mode == start && $inspection_type == software && $release_type == new ]] || return 0
     local unit_dir=${1:-/etc/systemd/system}
     local raw=$run_dir/raw/24_persistence.log
     local unit_src=$script_dir/setup/nvidia-persistence.service
@@ -44,8 +44,6 @@ remediate_nvidia_persistence() {
     done < "$raw"
     (( disabled > 0 )) || return 0
     orig_body=$(printf 'GPU | Persistence Mode\n'; csv_view < "$raw") || orig_body='원본 상태 확인 불가'
-    [[ $inspection_type == software ]] || return 0
-    [[ $mode != collect ]] || return 0
     if (( EUID != 0 )) || ! command -v systemctl >/dev/null 2>&1; then
         write_result 24_persistence collected \
             "$orig_body"$'\n\n자동 조치 생략: 관리자 권한 또는 systemctl 없음' "raw/24_persistence.log"
