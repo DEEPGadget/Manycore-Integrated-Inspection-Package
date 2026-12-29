@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+publish_for_review() {
+    stage exporting
+    if ! publish_inspection_outputs; then
+        printf '검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
+        stage export_failed
+        return 2
+    fi
+    stage ready_for_review
+}
+
 run_workflow() {
     local ready=1 item
     update_manifest --arg burning "$burning" --arg gpus "$burn_gpus" --arg release "$release_type" \
@@ -33,13 +43,7 @@ run_workflow() {
     fi
     update_manifest --arg at "$(timestamp)" '.finished_at = $at'
     if (( ready )); then
-        stage exporting
-        if ! publish_inspection_outputs; then
-            printf '검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
-            stage export_failed
-            return 2
-        fi
-        stage ready_for_review
+        publish_for_review || return
     else
         stage blocked
         exit 2

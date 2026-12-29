@@ -158,6 +158,10 @@ run_independent_step() {
     record_step_completion "$completed_step" completed
     if jq -e '.steps | .baseline.status=="completed" and .tests.status=="completed" and .logs.status=="completed"' "$manifest" >/dev/null; then
         update_manifest --arg at "$(timestamp)" '.finished_at = $at'
+        if [[ $previous_state != ready_for_review ]]; then
+            publish_for_review || return
+            return 0
+        fi
         stage ready_for_review
     elif [[ $previous_state == ready_for_review ]]; then
         stage ready_for_review
@@ -167,12 +171,7 @@ run_independent_step() {
         stage step_complete
     fi
     if [[ $step != prepare && -r $run_dir/06_memory.log ]]; then
-        if [[ $(jq -r '.stage' "$manifest") == ready_for_review && $previous_state != ready_for_review ]]; then
-            publish_inspection_outputs || { stage export_failed; return 2; }
-            return 0
-        else
-            export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
-        fi
+        export_inspection_data || printf '앱용 inspection-data.json 생성 실패\n' >&2
     fi
     if [[ $step == logs && $inspection_type == software && ${run_dir%/*} == "$case_dir/raw" ]]; then
         if ! publish_inspection_view "raw/${run_dir##*/}"; then

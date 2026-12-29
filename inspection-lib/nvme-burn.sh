@@ -141,10 +141,18 @@ fio_target_size() {
 
 # 원시 디스크는 지우지 않게 읽기로 바꾼다
 fio_read_only_body() {
-    sed -E \
-        -e 's/^(rw|readwrite)=(write|read|rw|readwrite)$/rw=read/' \
-        -e 's/^(rw|readwrite)=(randwrite|randread|randrw|randtrim|trimwrite)$/rw=randread/' \
-        -e '/^(rwmixread|rwmixwrite|size)=/d'
+    awk '
+        /^[[:space:]]*(rw|readwrite)[[:space:]]*=/ {
+            mode=$0; sub(/^[^=]*=[[:space:]]*/, "", mode); sub(/[[:space:]]+$/, "", mode)
+            if (mode ~ /^(read|write|rw|readwrite|trim)$/) mode="read"
+            else if (mode ~ /^(randread|randwrite|randrw|randtrim|trimwrite)$/) mode="randread"
+            else { print "원시 NVMe 작업 모드 확인 필요: " mode > "/dev/stderr"; exit 1 }
+            next
+        }
+        /^[[:space:]]*(rwmixread|rwmixwrite|size)[[:space:]]*=/ {next}
+        {print}
+        END {print "rw=" (mode ? mode : "read")}
+    '
 }
 
 write_nvme_burn_jobs() {
@@ -221,7 +229,8 @@ write_nvme_burn_jobs() {
         for target in "${!target_names[@]}"; do
             job_body=${sec_bodies[index]}
             if [[ ${target_modes[target]} == ro ]]; then
-                job_body=$(fio_read_only_body <<< "$job_body")$'\nallow_file_create=0\n'
+                job_body=$(fio_read_only_body <<< "$job_body") || return 1
+                job_body+=$'\nallow_file_create=0\n'
                 target_size=100%
             else
                 target_size=$(fio_target_size "${target_files[target]%/*}")
