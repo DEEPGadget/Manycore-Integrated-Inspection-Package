@@ -12,48 +12,40 @@ source "$script_dir/setup/build-rngd-burn.sh"
 
 usage() {
     cat <<'EOF'
-사용 형식
-  sudo bash run-inspection.sh run --release new|add|rma|other [옵션]
-  sudo bash run-inspection.sh install [all|common|driver [벤더]|cuda|nccl|gadget-burn|nccl-tests|burnin]
-  sudo bash run-inspection.sh config [show|diff|apply|restore] [대상]
-  sudo bash run-inspection.sh check [all|burn|gpu|cpu|nvme]
-  sudo bash run-inspection.sh burn [gpu|cpu|full|no-disk] [옵션]
-  sudo bash run-inspection.sh inspect|logs|report [옵션]
-  bash run-inspection.sh [start] [옵션]
-  bash run-inspection.sh initial [옵션]
-  bash run-inspection.sh platform {info|status|init|install|clean|reset}
-  bash run-inspection.sh prepare-tools [--burning PROFILE]
-  bash run-inspection.sh collect --case-id ID --sn SN --os-context MODE [옵션]
-  bash run-inspection.sh step {prepare|baseline|tests|logs} [옵션]
-  bash run-inspection.sh status [--sn SN] [--inspection-type TYPE] [--output DIR] [--follow]
-  sudo bash run-inspection.sh monitor [-n 초] [--once]
-  sudo bash run-inspection.sh raid [status|controllers|disks|events]
-  sudo bash run-inspection.sh resume [/경로/manifest.json]
+매니코어소프트 통합 검수 · run-inspection.sh
+  run은 --release 필수. 신규 소프트웨어 run은 호스트 드라이버와 설정을 변경할 수 있습니다.
+  --fio-profile readonly는 NVMe 부하에만 적용됩니다. 호스트 변경을 차단하지 않습니다.
 
-모드
-  run          전경 자동 검수. 명시한 NEW 소프트웨어만 누락 드라이버 및 시스템 설정 적용
-  start        호환 진입점. 호스트 변경 없이 검수 도구 격리 준비
-  install      기본 all: 모든 감지 벤더의 누락 드라이버와 검수 도구 준비. 시스템 설정과 분리
-  config       시스템 설정 조회/적용/복원. 패키지 설치 없음
-  burn         사전 prepare 없이 격리 환경 준비 후 번인. 호스트 드라이버는 변경하지 않음
-  inspect / logs / report    장비 수집 / 진단 로그 / 기존 검수 결과 JSON 재생성
-  initial      NVIDIA, Furiosa RNGD, Tenstorrent 초기검수. 옵션은 initial --help 참조
-  prepare-tools  실제 부하 없이 격리 검수 도구만 설치. 독립 실행: bash inspection-lib/isolated-tools.sh
-  collect      설치 없이 수집. --run-tests를 지정하면 부하 시험도 실행
-  step         지정 단계만 실행 (설치 / 장비 수집 / 부하 시험 / 최종 로그)
-  status       결과 상태 조회. --follow로 상태 변경을 계속 표시
-  monitor      실시간 HW 화면 (가속기·PCIe·CPU·RAM·DIMM·디스크·BMC). CPU 클럭·쓰로틀링 표시, -n 갱신 간격
-  raid         MegaRAID 컨트롤러·논리 드라이브·물리 디스크·이벤트 조회 (설정 변경 없음)
-  resume       재부팅 대기 중인 검수를 manifest.json으로 재개
+검수 및 결과 (sudo ./run-inspection.sh 명령 [옵션])
+  run --release new|add|rma|other   전경 자동 검수. NEW 소프트웨어만 누락 드라이버·설정 적용
+  start [옵션]                    명령 생략 시 기본. 격리 도구 준비 후 검수, 신규 호스트 설정 없음
+  burn [gpu|cpu|full|no-disk]      사전 prepare 없이 번인만 실행. NCCL 및 최종 로그 수집 제외
+  inspect / logs / report         장비 수집 / 진단 로그 / 기존 검수 JSON 재생성 (각각 별도 명령)
+  initial [옵션]                  가속기 초기검수. 기본은 기존 드라이버 사용 (initial --help)
+  step {prepare|baseline|tests|logs}  prepare는 선택적 격리 준비. tests는 NCCL 포함 가능
+  collect --case-id ID --sn SN --os-context MODE  기존 도구로 수집. 부하는 --run-tests 지정 시만 실행
+  status [--sn SN] [--output DIR] [--follow]     검수 진행 상황 확인
+  monitor [-n 초] [--once]        가속기·PCIe·CPU 클럭·쓰로틀링·메모리·디스크·BMC 표시
+  raid [status|controllers|disks|events]          MegaRAID 읽기 전용 조회
+  resume [manifest.json]          수동 재부팅 후 전경 재개. 대기 건이 여러 개면 경로 필수
 
-장비·경로 [start / collect / step]
+환경 준비 (각 명령 뒤에 --help로 상세 확인)
+  platform info|status|init|install  OS 확인 / 환경 점검 / 격리 도구 준비 (init과 install 동일)
+  clean                           platform clean/reset과 동일. 현재 격리 환경 삭제, 캐시·결과 유지
+  prepare-tools [--burning PROFILE]  platform install과 같은 준비 경로
+  install [all|common|driver [벤더]|cuda|nccl|gadget-burn|nccl-tests|burnin] [--version 버전]
+                                  기본 all: 감지한 벤더의 누락 드라이버와 검수 도구 설치. 설정은 별도
+  config [show|diff|apply|restore] [updates|grub|persistence|all]  기본 show. 패키지 설치 없음
+  check [all|burn|gpu|cpu|nvme]    준비 상태만 확인. 설치·빌드·부하 없음
+
+장비·경로 [run / start / burn / collect / step]
   --sn SN, --serial SN   장비 시리얼 (start / step 기본값은 SMBIOS 값)
   --case-id ID           검수 ID (start / step 기본값은 호스트명과 실행 시각)
   --os-context MODE      shipping | test-ssd | test | unknown
   --output DIR           결과 폴더 (기본 체크아웃의 result/)
   --result-group GROUP   결과에 접근할 그룹 (sudo 실행 계정의 기본 그룹)
-  --inspection-type TYPE  hardware | software (기본 software, test-ssd 자동 hardware)
-  --release-type TYPE     new | add | rma | other (기본 new)
+  --type, --inspection-type TYPE   hardware | software (run/start는 test-ssd 호스트에서 기본 hardware)
+  --release, --release-type TYPE   new | add | rma | other (run 필수, 나머지 기본 new)
   --scratch DIR          NVMe 시험 대상으로 검색할 마운트 경로 범위 (선택)
 
 환경 [run / start / burn / step]
@@ -63,7 +55,7 @@ usage() {
   --no-nccl              NCCL 자동 준비 및 시험 생략 (--nccl FILE 지정 시 예외)
   --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
-시험 [start / collect --run-tests / step tests]
+시험 [run / start / burn / collect --run-tests / step tests]
   하드웨어 검수는 장비 수집만 실행. 버닝과 NCCL은 항상 꺼짐.
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
@@ -88,9 +80,17 @@ usage() {
   가속기·CPU·DIMM 온도 한계는 각각 적용. 초기검수는 별도 기본값 사용 (initial --help).
   --gpus는 NVIDIA에만 적용. RNGD·Tenstorrent는 감지된 장치 전체를 시험.
   NCCL은 소프트웨어 검수에서 선택된 NVIDIA GPU가 2개 이상일 때 실행 가능.
-  소프트웨어 검수의 NCCL은 현재 CUDA용 공용 빌드 또는 --nccl FILE 사용.
+  NCCL은 호환 빌드 재사용, 격리 빌드 또는 --nccl FILE 사용. burn 단독은 제외.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
-  종료 코드 3은 재부팅 대기, 2는 준비 실패 또는 잘못된 인수입니다.
+  종료 코드 3: 수동 재부팅 필요. 2: 인수·준비·시험·발행 오류. ready_for_review는 합격이 아닙니다.
+
+예시 (SN001은 실제 장비 S/N으로 교체)
+  sudo ./run-inspection.sh check gpu
+  sudo ./run-inspection.sh install common
+  sudo ./run-inspection.sh run --sn SN001 --type software --release rma --burning off --no-nccl
+  sudo ./run-inspection.sh burn gpu --sn SN001 --burn-seconds 60
+  sudo ./run-inspection.sh status --sn SN001 --follow
+  sudo ./run-inspection.sh resume
 EOF
 }
 die() { printf '%s\n' "$*" >&2; exit 2; }
@@ -384,7 +384,10 @@ case "$mode" in
     install) shift; install_cli "$@"; exit ;;
     config) shift; config_cli "$@"; exit ;;
     check) shift; inspection_check "$@"; exit ;;
-    clean) shift; platform_cli clean "$@"; exit ;;
+    clean)
+        shift
+        if [[ ${1:-} == --help || ${1:-} == -h ]]; then printf '%s\n' 'sudo ./run-inspection.sh clean: 현재 OS의 격리 환경 삭제. 사용 중에는 거부하며 캐시와 검수 결과는 유지합니다.'; exit 0; fi
+        platform_cli clean "$@"; exit ;;
     --help|-h) usage; exit 0 ;;
     initial)
         shift
@@ -393,7 +396,7 @@ case "$mode" in
     resume)
         shift
         if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-            printf '%s\n' '사용 형식: sudo bash run-inspection.sh resume /경로/manifest.json'
+            printf '%s\n' '사용 형식: sudo bash run-inspection.sh resume [/경로/manifest.json]' '여러 건이면 경로를 지정하세요. 자동 재부팅은 하지 않습니다.'
             exit 0
         fi
         (( $# <= 1 && EUID == 0 )) || die 'sudo bash run-inspection.sh resume [manifest.json]'
@@ -413,6 +416,7 @@ case "$mode" in
     platform) shift; platform_cli "$@"; exit ;;
     step)
         step_name=${2:-}
+        if [[ $step_name == --help || $step_name == -h ]]; then usage; exit 0; fi
         case "$step_name" in prepare|baseline|tests|logs) ;; *) die '단계를 지정하세요. prepare, baseline, tests, logs';; esac
         shift 2 ;;
     start|collect|prepare-tools) if (( $# )); then shift; fi ;;

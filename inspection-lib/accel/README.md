@@ -1,12 +1,12 @@
 # 가속기 어댑터
 
-벤더별 동작은 이 폴더의 `<벤더>.sh` 한 파일에만 둔다. 공통 코드(setup, initial, 버닝, 온도 감시,
-대시보드)는 벤더 이름으로 분기하지 않고 `accel_present`로 감지된 어댑터를 돌면서 `accel_call`로 부른다.
+장치별 조회·온도·부하 동작은 이 폴더의 `<벤더>.sh`에 둔다. `accel_present`가 감지한 어댑터를 순회하고 `accel_call`로 호출한다. 호스트 설치 정책은 `../drivers.sh`, 격리 의존성은 `../isolated-nvidia.sh`와 `../isolated-npu.sh`에서 처리한다. [전체 구조](../../docs/architecture.md)를 함께 확인한다.
 
 새 벤더(예: AMD)를 추가하는 방법
 1. `amd.sh`를 만들고 맨 위에서 `accel_register amd`를 호출한다.
 2. 아래 함수를 모두 구현한다. 함수 이름은 `accel_<id>_<op>` (id의 `-`는 `_`로).
 3. `bash inspection-lib/accel/check.sh`로 빠진 함수가 없는지 확인한다.
+4. `install driver`의 지원 목록·누락 판정과 `ensure_vendor_workload`의 격리 준비 경로를 연결하고, 혼합 장비와 준비 실패 시나리오를 검증한다. 어댑터 등록만으로 자동 설치가 지원되지는 않는다.
 
 | op | 입력 | 출력·동작 |
 |---|---|---|

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Standalone or sourced by run-inspection.sh.
 _config_usage() {
-    printf '%s\n' 'Usage: config.sh show|diff|apply|restore [updates|grub|persistence|all]' \
-        'updates: APT Periodic; grub: update-grub drop-in; persistence: NVIDIA runtime only' \
-        'apply/restore: root required; exit 3 means manual reboot, 2 means error.'
+    printf '%s\n' '사용 형식: config [show|diff|apply|restore] [updates|grub|persistence|all] (기본 show all)' \
+        'updates: APT 자동 갱신 / grub: update-grub 설정 / persistence: NVIDIA 현재 실행 상태' \
+        'apply/restore는 관리자 권한 필요. 3: 수동 재부팅 필요, 2: 오류. 설치 또는 자동 재부팅 없음.'
 }
 
 # Never replace an unfamiliar file. For managed drop-ins the only writable

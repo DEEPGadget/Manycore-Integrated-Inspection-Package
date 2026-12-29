@@ -56,7 +56,14 @@ install_cli() {
     local usage='사용 형식: install [all|common|driver [nvidia|furiosa|tenstorrent]|cuda|nccl|gadget-burn|nccl-tests|burnin] [--version VERSION]'
     local target=${1:-all} vendor=all version= rc=0 pending=0
     case $target in
-        --help|-h) printf '%s\n' "$usage" '기본 all: 감지된 모든 벤더의 누락 드라이버와 격리 검수 도구 설치. 설정·재부팅은 수행하지 않습니다.'; return ;;
+        --help|-h) printf '%s\n' "$usage" \
+            '  all (기본): 감지한 모든 지원 벤더의 누락 드라이버와 검수 도구 준비. 설정·재부팅 없음.' \
+            '  common: 격리 공통 도구만 설치. driver: 기존 정상 드라이버 유지, 누락된 벤더만 순차 설치.' \
+            '  driver [all|nvidia|furiosa|furiosa-rngd|furiosa-warboy|tenstorrent]: 생략 시 all.' \
+            '  driver nvidia --version 580-open: NVIDIA 드라이버 버전 선택 예시.' \
+            '  cuda / nccl / gadget-burn / nccl-tests: --version X.Y는 CUDA 버전 (기본 12.9).' \
+            '  burnin: 감지된 가속기 번인 도구 준비. 실제 부하는 실행하지 않습니다.' \
+            '  호스트 드라이버 설치 후 종료 코드 3이면 수동 재부팅 뒤 같은 install 명령을 실행하세요.'; return ;;
         all|common|driver|cuda|nccl|gadget-burn|nccl-tests|burnin) ;;
         *) die "$usage" ;;
     esac
