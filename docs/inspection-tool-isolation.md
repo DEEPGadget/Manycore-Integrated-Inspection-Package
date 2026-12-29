@@ -30,7 +30,7 @@
 `MANYCORE_STORAGE_ROOT`와 `--output`은 이 위치를 바꾸지 않는다. 설치 환경은 실행 이력과 다르게 검수 종료 후에도 유지된다. 경로와 소유권을 확인하고 심볼릭 링크, 쓰기 권한이 과도한 경로, 격리 영역 안의 마운트를 거부한다. 사용 중에는 공유 잠금을 유지하고 변경·삭제에는 배타 잠금이 필요하다.
 
 - `platform info`: OS와 패키지 관리자 확인. `platform status --burning full`: 설치 없이 패키지 버전과 래퍼 실행 상태 확인.
-- `platform init`, `platform install`, `prepare-tools`: 요청한 프로필의 도구를 확인하고 부족한 부분을 설치한다. `install common`은 전체 공통 도구를 준비한다. 어느 쪽도 호스트 드라이버를 설치하지 않는다.
+- `platform init`, `platform install`: 요청한 프로필의 도구를 확인하고 부족한 부분을 설치한다. `install common`은 전체 공통 도구를 준비한다. 어느 쪽도 호스트 드라이버를 설치하지 않는다.
 - `platform clean`, `platform reset`, `clean`: 현재 환경을 삭제한다. **reset도 삭제만 한다.** 다시 준비하려면 `platform init`을 호출한다. Ubuntu Base 캐시와 검수 결과는 남는다. 재개 대기 중에는 실행하지 않는다.
 - 체크아웃 자체를 삭제하면 내부 캐시와 환경도 사라진다. 관리자 소유 파일이 있으며 기본 `result/`와 `logs/`도 같은 트리에 있으므로 필요한 증거를 먼저 보관한다. 호스트 드라이버와 적용한 OS 설정은 삭제되지 않는다.
 

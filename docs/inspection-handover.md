@@ -9,7 +9,7 @@ Use the same serial number for hardware and software inspections. The entry poin
 - The hardware run inventories the server and exports data for the existing inspection app. The software run uses the selected release and load profiles. The [mode and release tables](../README.md#choose-the-right-inspection) explain the defaults.
 - A hostname containing `test-ssd` selects hardware inspection when you omit the inspection type in `start`. To run software inspection there, explicitly pass `--inspection-type software`. Recognized inspection SSDs and USB media are excluded from applicable inventory tables. Kernel and diagnostic originals can still contain those devices.
 - For `awaiting_reboot`, read `reboot_reasons` in the manifest and keep the checkout, isolated root and result directory intact. Manually reboot, reconnect and repeat the same `run` command or use `sudo ./run-inspection.sh resume [manifest.json]`. A standalone installer returning `3` does not create this checkpoint.
-- In a staged run, `step prepare` optionally prepares isolated tools and workload builds, `step baseline` collects its inventory and configuration, and `step tests` runs the selected tests. Software `step tests` also produces diagnostic attachments. `step logs` refreshes diagnostics and publishes the software link. It preserves existing temperature attachments. The burn-in stage creates the combined temperature CSV.
+- `inspect`, `burn`, `nccl` and `logs` each create independent evidence. They do not reapply saved options. Only a matching NEW software `run` or explicit `resume` may continue a reboot checkpoint.
 - While burn-in is running, the terminal shows the highest available CPU sensor reading about every five seconds. If an operator presses **Ctrl+C** during burn-in, the tool stops the active load and retains the partial results. The integrated workflow continues with idle temperatures, eligible NCCL tests, and final diagnostics. The manifest records a manual cancellation in `.items["25_burnin"].cancelled`.
 - `status --follow` follows a run until a stopping point is reached. Use the manifest path printed at startup to inspect an exact run, particularly when the latest published link points elsewhere.
 
@@ -18,8 +18,8 @@ Use the same serial number for hardware and software inspections. The entry poin
 | Path | Responsibility |
 | --- | --- |
 | [run-inspection.sh](../run-inspection.sh) | Parses options, identifies the host, selects the mode, and handles reboot checkpoints. |
-| [steps.sh](../inspection-lib/steps.sh) and [setup.sh](../inspection-lib/setup.sh) | Run inspection stages, validate preparation, and reuse shared builds. |
-| [install.sh](../inspection-lib/install.sh), [drivers.sh](../inspection-lib/drivers.sh), [config.sh](../inspection-lib/config.sh) | Separate component installation, missing-driver policy and settings. The legacy `setup/setup-inspection.sh` is not the `step prepare` backend. |
+| [workflow.sh](../inspection-lib/workflow.sh) and [setup.sh](../inspection-lib/setup.sh) | Run the integrated workflow and verify prerequisites. Standalone commands invoke the matching module directly. |
+| [install.sh](../inspection-lib/install.sh), [drivers.sh](../inspection-lib/drivers.sh), [config.sh](../inspection-lib/config.sh) | Separate component installation, missing-driver policy and settings. The legacy `setup/setup-inspection.sh` is not invoked by the integrated workflow. |
 | [accelerators.sh](../inspection-lib/accelerators.sh) and [collect.sh](../inspection-lib/collect.sh) | Detect accelerator PCI IDs, call vendor utilities, and collect device inventory and operating system settings. |
 | [stress-tests.sh](../inspection-lib/stress-tests.sh), [nvme-burn.sh](../inspection-lib/nvme-burn.sh), [thermal-guard.sh](../inspection-lib/thermal-guard.sh), and [idle-temperatures.sh](../inspection-lib/idle-temperatures.sh) | Run workloads, supervise temperatures, and write temperature records. |
 | [rngd-burn.sh](../inspection-lib/rngd-burn.sh), [tt-burnin.sh](../inspection-lib/tt-burnin.sh), and [nccl.sh](../inspection-lib/nccl.sh) | Run the vendor-specific workloads and provision NVIDIA communication tests. |
@@ -50,7 +50,7 @@ RNGD reuses a prepared burner or provisions the pinned source in the Ubuntu isol
 The [Tenstorrent installer](../setup/install-tenstorrent.sh) installs TT-KMD and TT-SMI from the vendor APT repository. If the APT build of TT-SMI fails at runtime, the installer uses the same version of the official Python distribution in `/opt/manycore/tt-smi/` and links it from `/usr/local/bin/tt-smi`.
 
 - For a `tt_umd` import error, check `command -v tt-smi`, `tt-smi --version`, and `tt-smi -ls`. A missing `Description` field was observed in the Ubuntu 24.04 `python3-pyluwen` 0.8.2 package. Check that warning separately from runtime imports.
-- New inspection runs do not schedule firmware updates. A firmware change is a separate maintenance operation. Inspect pre-refactor checkpoints before resuming: a legacy checkpoint can contain pending firmware work.
+- New inspection runs do not schedule firmware updates. A firmware change is a separate maintenance operation. Inspect pre-refactor checkpoints before resuming: legacy checkpoints are not accepted by the new resume path.
 - Software burn-in uses TT-Burnin for all Tenstorrent chips. The summary is in `25_burnin.log`, the original is in `raw/25_tt_burnin.log`, and sampled chip temperatures are in `burnin-tt/temperatures.tsv`. Use `sudo ./run-inspection.sh install burnin` to prepare the detected workloads without starting them.
 - If TT-Burnin reports `Failed to set power state`, check the firmware. TT-Burnin 0.4.5 requires firmware 18.12 or later for this operation.
 
@@ -65,7 +65,7 @@ sudo bash setup/update-tt-firmware.sh --apply --version 19.6.0
 
 - Neither `install` nor `run` installs Docker. The [standalone Docker installer](../setup/install-docker.sh) is a separate host-changing maintenance command.
 - The legacy host setup checks for Broadcom/LSI MegaRAID before installing StorCLI. Its default package version is `007.2705.0000.0000`. Use a controller-specific vendor package if needed; it must provide `/opt/MegaRAID/storcli/storcli64`. Inspection and version collection use only this path and do not search `PATH`.
-- `step prepare` does not install Gadgetini. Treat [Gadgetini setup](../setup/install-gadgetini.sh) as a separate host service installation.
+- The integrated workflow does not install Gadgetini. Treat [Gadgetini setup](../setup/install-gadgetini.sh) as a separate host service installation.
 
 ```bash
 sudo bash setup/install-docker.sh

@@ -47,6 +47,8 @@ _isolated_tt_install() (
 
 _isolated_rngd_install() {
     local root=$isolated_work/root
+    isolated_dir "$rngd_tool_dir" install || return
+    rm -f -- "$rngd_tool_dir/.ready" || return
     isolated_install_packages ca-certificates build-essential libclang-dev gcc-aarch64-linux-gnu \
         libc6-dev-arm64-cross git curl pkg-config libssl-dev xz-utils || return
     provision_rngd_burn "$1" "$root/setup-rngd-burn.log" "$root" || {
@@ -57,19 +59,31 @@ _isolated_rngd_install() {
     : > "$rngd_tool_dir/.ready"
 }
 
+_isolated_rngd_path() {
+    printf '/rngd-tools-%s-%s\n' "$rngd_build_revision" "$furiosa_opt_revision"
+}
+
+existing_rngd_tool_dir() {
+    local cached rngd_tool_dir=${rngd_tool_dir:-}
+    if [[ $rngd_tool_dir != "${isolated_work:-}/root/"* && ( -n $rngd_tool_dir || -n ${run_dir:-} ) ]] && rngd_burn_ready; then
+        printf '%s\n' "${rngd_tool_dir:-$run_dir/rngd-tools}"
+    elif cached=$(rngd_cached_build); then
+        printf '%s/rngd-tools\n' "$cached"
+    else
+        isolated_cache_available || return 1
+        rngd_tool_dir=$isolated_work/root$(_isolated_rngd_path)
+        isolated_safe "$rngd_tool_dir" && [[ -f $rngd_tool_dir/.ready ]] &&
+            isolated_safe "$rngd_tool_dir/.ready" && rngd_burn_ready || return 1
+        printf '%s\n' "$rngd_tool_dir"
+    fi
+}
+
 _isolated_rngd_prepare() {
-    local cached path=/rngd-tools-$rngd_build_revision-$furiosa_opt_revision
-    if [[ -n ${rngd_tool_dir:-} || -n ${run_dir:-} ]] && rngd_burn_ready; then
-        rngd_tool_dir=${rngd_tool_dir:-$run_dir/rngd-tools}
-        return 0
-    fi
-    if cached=$(rngd_cached_build); then
-        rngd_tool_dir=$cached/rngd-tools
-        return 0
-    fi
+    if rngd_tool_dir=$(existing_rngd_tool_dir); then return 0; fi
     _npu_root_ready || return
+    local path
+    path=$(_isolated_rngd_path)
     rngd_tool_dir=$isolated_work/root$path
-    if [[ -f $rngd_tool_dir/.ready ]] && rngd_burn_ready; then return 0; fi
     isolated_with_exclusive _isolated_rngd_install "$path" || { rngd_tool_dir=; return 2; }
 }
 

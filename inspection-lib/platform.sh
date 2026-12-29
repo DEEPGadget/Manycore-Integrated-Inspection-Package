@@ -77,7 +77,10 @@ platform_cli() {
                 printf '%s\n' "$usage" >&2; return 2
             fi
             if [[ $action == status ]]; then isolated_status "${2-off}"; return; fi
-            exec bash "$script_dir/run-inspection.sh" prepare-tools "$@" ;;
+            platform_inspection_packages apt "${2-full}" >/dev/null || { printf '%s\n' "$usage" >&2; return 2; }
+            if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" platform "$action" "$@"; fi
+            platform_install_tools "${2-full}" || return 2
+            printf '격리 검수 도구 준비 완료 · %s\n' "$isolated_work/bin" ;;
         *) printf '%s\n' "$usage" >&2; return 2 ;;
     esac
 }

@@ -22,33 +22,6 @@ save_options() {
         "${flags[@]}" > "$run_dir/.resume.json"
     chmod 600 -- "$run_dir/.resume.json"
 }
-service_name() {
-    local directory=${case_dir:-$run_dir}
-    printf 'manycore-%s.service\n' "${directory##*/}"
-}
-disarm_resume() {
-    local name unit
-    name=$(service_name)
-    unit="/etc/systemd/system/$name"
-    if [[ -f $unit ]]; then
-        if systemctl disable "$name" >> "$run_dir/raw/reboot.log" 2>&1; then
-            rm -f -- "$unit"
-        fi
-    fi
-}
-finish_tt_firmware_prepare() {
-    if ! jq -e '.tt_firmware_prepare.status == "pending"' "$manifest" >/dev/null; then return 0; fi
-    local log=raw/setup-tt-firmware.log
-    if ! run_command_live 1800 "$run_dir/$log" "$run_dir/raw/setup-tt-firmware.stderr" \
-        bash "$script_dir/setup/update-tt-firmware.sh" --upgrade-if-older --version 19.6.0; then
-        cat "$run_dir/raw/setup-tt-firmware.stderr" >> "$run_dir/$log"
-        write_result 00_prepare error "Tenstorrent 펌웨어 준비 실패 · 원본: $log" "$log"
-        stage blocked
-        return 2
-    fi
-    update_manifest '.tt_firmware_prepare.status = "completed"'
-    write_result 00_prepare collected "설치 및 Tenstorrent 펌웨어 준비 완료 · 원본: $log" "$log"
-}
 
 prepare_tests() {
     local tool nvme_rc=0 nvme_selection_error=
@@ -107,7 +80,7 @@ prepare_tests() {
             write_result "${prepare_item:-00_prepare}" error '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.'
             return 1
         fi
-        if cached_rngd=$(rngd_cached_build); then rngd_tool_dir="$cached_rngd/rngd-tools"; fi
+        if cached_rngd=$(existing_rngd_tool_dir); then rngd_tool_dir=$cached_rngd; fi
         if ! rngd_burn_ready && [[ $mode != collect ]]; then
             write_result "${prepare_item:-00_prepare}" error 'RNGD 버닝 빌드가 없습니다. 원본 raw/setup-furiosa-rngd-burn-tool.log를 확인하세요.'
             return 1
@@ -179,7 +152,7 @@ prepare_nvidia_tests() {
     if [[ $inspection_type == software ]] && (( ! install_nccl )) && [[ -z $nccl ]]; then
         printf 'NCCL 미설치 옵션(--no-cuda/--no-nccl) · NCCL 시험을 생략합니다.\n' >&2
     elif [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
-        if [[ -z $nccl ]] || is_managed_nccl "$nccl"; then
+        if [[ -z $nccl ]]; then
             nccl=$(find_cached_nccl) || nccl=
             if [[ -z $nccl ]] && (( isolate_packages && install_nccl )); then
                 if ! ensure_isolated_nccl_tests; then
@@ -206,12 +179,6 @@ prepare_nvidia_tests() {
         fi
         return 0
     fi
-    if (( ! install_cuda )) && [[ -z $burnin ]] && [[ ! -x $(cuda_path)/bin/nvcc ]]; then
-        # gadget-burn은 nvcc로 빌드한다. CUDA를 깔지 않았으면 NVIDIA 버닝만 건너뛰고 CPU·RAM·다른 가속기는 그대로 돈다.
-        gpu_burn_skip_reason='CUDA 미설치 옵션(--no-cuda) · nvcc가 없어 NVIDIA GPU 버닝 생략'
-        printf '%s\n' "$gpu_burn_skip_reason" >&2
-        return 0
-    fi
     if [[ -n $burnin ]]; then
         if [[ ! -f $burnin || ! -x $burnin ]]; then
             write_result "${prepare_item:-00_prepare}" error "GPU 버닝 실행 파일을 찾지 못했습니다. $burnin"
@@ -223,8 +190,7 @@ prepare_nvidia_tests() {
         fi
     fi
     if (( ! isolate_packages )) && [[ -z $burnin ]]; then
-        gadget_dir=${BURN_DIR:-$setup_workdir/projects/gadget-burn}
-        [[ -x $gadget_dir/gadget_burn ]] || { write_result "${prepare_item:-00_prepare}" error '기존 gadget_burn 실행 파일을 확인하세요.'; return 1; }
+        gadget_dir=$(existing_gadget_dir) || { write_result "${prepare_item:-00_prepare}" error '기존 gadget_burn 실행 파일을 확인하세요.'; return 1; }
     fi
     printf 'NVIDIA 버닝 실행기: %s\n' "${burnin:-"$gadget_dir/gadget_burn"}" >&2
 }
@@ -247,6 +213,5 @@ burn_gpu_mask() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
-    run_step_entry "${BASH_SOURCE[0]}" prepare "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" install burnin "$@"
 fi

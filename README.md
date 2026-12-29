@@ -4,7 +4,7 @@ Use this package to inspect a MANYCORE server before shipment, after an upgrade,
 
 A **burn-in** runs components under load while monitoring temperatures. `ready_for_review` means evidence is available, not that the server passed. Compare the item statuses with the order or service request.
 
-**Choose the entry point by what you are allowed to change.** No `step prepare` is required before `burn` or `run`.
+**Choose the entry point by what you are allowed to change.** `burn`, `nccl` and `run` resolve their own prerequisites.
 
 | Goal | Command (from the checkout) | Effect |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ A **burn-in** runs components under load while monitoring temperatures. `ready_f
 - [Get the inspection scripts](#get-the-inspection-scripts)
 - [Choose the right inspection](#choose-the-right-inspection)
 - [Run a complete inspection](#run-a-complete-inspection)
-- [Run one stage at a time](#run-one-stage-at-a-time)
+- [Run independent commands](#run-independent-commands)
 - [Choose the load and duration](#choose-the-load-and-duration)
 - [Run an accelerator-only check](#run-an-accelerator-only-check)
 - [Collect evidence without running tests](#collect-evidence-without-running-tests)
@@ -93,7 +93,7 @@ sudo ./run-inspection.sh run --sn SN001 --type software --release new --fio-prof
 
 `run` requires an explicit release type. **Only `run --release new` for a software inspection** allows automatic missing-driver installation and approved host configuration. Working drivers are not replaced. The controller handles detected vendors sequentially within one foreground job, without a reboot between vendors. No inspection command automatically enables Docker, updates firmware, or reboots the server. The legacy `start` entry point (including a command with no verb) does not opt into host changes.
 
-For isolated tools and workloads, no prior `step prepare` is required. Use `--skip-install` with `start` only when the necessary tools are already available. Use `--no-nccl` to skip automatic NCCL setup and testing, or `--no-cuda` to disable both CUDA and NCCL provisioning. An explicit `--nccl FILE` overrides the NCCL test exclusion.
+Isolated tools and workloads need no prior preparation command. Use `--skip-install` with `start` only when the necessary tools are already available. Use `--no-nccl` to skip automatic NCCL setup and testing, or `--no-cuda` to disable both CUDA and NCCL provisioning. An explicit `--nccl FILE` overrides the NCCL test exclusion.
 
 ### Install, configure, and run independently
 
@@ -110,7 +110,7 @@ sudo ./run-inspection.sh config show
 | Command suffix | What it prepares |
 | --- | --- |
 | `platform info` / `platform status --burning full` | OS support / existing package and tool versions, without installation |
-| `platform init` / `platform install` / `prepare-tools` | Isolated tools for the chosen profile; does not configure the host |
+| `platform init` / `platform install` | Isolated tools for the chosen profile; does not configure the host |
 | `install common` | Common tools including CPU and disk utilities |
 | `install cuda --version 12.9` | CUDA compiler, headers, runtime and build tools in the isolated root |
 | `install nccl --version 12.9` | CUDA-compatible NCCL runtime and headers; **the version selects CUDA**, not NCCL |
@@ -120,7 +120,7 @@ sudo ./run-inspection.sh config show
 | `config apply TARGET` / `config restore TARGET` | Change or restore managed host settings; no package installation |
 | `platform clean` / `platform reset` / `clean` | Delete the current OS-specific tool environment, not results or the Ubuntu Base cache. Reset does not rebuild. |
 
-`check` is a readiness check, not a load test. `burn` runs a real workload and resolves missing tool dependencies without installing drivers. For NCCL and final diagnostics, use a software `run` or `step tests`.
+`check` is a readiness check, not a load test. `burn` runs a real workload and resolves missing tool dependencies without installing drivers. Use `nccl` for communication only, `logs` for diagnostics, or a software `run` for the entire workflow.
 
 ### Check a server after an upgrade or repair
 
@@ -135,7 +135,7 @@ Both commands keep host drivers and settings, prepare isolated inspection tools 
 
 ### Reboot and continue when prompted
 
-If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot manually, reconnect, and run `sudo ./run-inspection.sh resume` or repeat the same `run` command with the same S/N and result location. If there are multiple pending runs, specify the manifest. No systemd resume service runs in the background. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
+If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot manually, reconnect, and run `sudo ./run-inspection.sh resume` or repeat the same `run` command with the same S/N, result location and trial options. A changed profile, time limit or disk policy is not authorization to resume. Compatibility `start` cannot resume a NEW inspection. If there are multiple pending runs, specify the manifest. No systemd resume service runs in the background. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
 
 ```bash
 sudo bash run-inspection.sh resume /absolute/path/to/manifest.json
@@ -168,25 +168,19 @@ The CPU clock line shows the average, lowest and highest thread clock next to th
 
 Press **Ctrl+C during burn-in** to stop the active load. The tool keeps the samples collected so far and proceeds to idle temperatures, any applicable NVIDIA GPU communication tests, and final logs. The run records the cancellation in `manifest.json` under `.items["25_burnin"].cancelled`.
 
-## Run one stage at a time
+## Run independent commands
 
-Use this workflow when you want to finish preparation separately or rerun diagnostics. The example is for a new software inspection. Keep the same S/N and result location throughout. For a repair or upgrade, pass the corresponding release type when running the stages.
+Each of the following commands starts a fresh run with its own manifest. They do not reload options from an earlier inspection. These are alternatives, not a required sequence.
 
-| Stage | What it does |
+| Example | Scope |
 | --- | --- |
-| `prepare` | Optional isolated tool and build preparation. It does not install host drivers or apply OS settings. |
-| `baseline` | Records the hardware inventory and operating system settings. |
-| `tests` | Runs the selected burn-in and applicable GPU communication tests, then collects software diagnostic attachments. |
-| `logs` | Refreshes final diagnostic logs. It preserves existing temperature attachments. |
+| `sudo ./run-inspection.sh inspect --sn SN001 --type hardware` | Inventory and hardware evidence, no load |
+| `sudo ./run-inspection.sh burn cpu --sn SN001 --release rma` | CPU and RAM only, no GPU load or NCCL |
+| `sudo ./run-inspection.sh burn full --sn SN001 --fio-profile readonly` | Combined load with read-only NVMe access, no NCCL |
+| `sudo ./run-inspection.sh nccl --sn SN001 --gpus 0,1` | NVIDIA communication test only; requires at least two selected GPUs |
+| `sudo ./run-inspection.sh logs --sn SN001` | Fresh diagnostic archive without changing an older run |
 
-```bash
-bash run-inspection.sh step prepare --sn SN001 --inspection-type software --release-type new
-bash run-inspection.sh step baseline --sn SN001 --inspection-type software --release-type new
-bash run-inspection.sh step tests --sn SN001 --inspection-type software --release-type new
-bash run-inspection.sh step logs --sn SN001 --inspection-type software --release-type new
-```
-
-For routine log refreshes, `step logs` can also run by itself and publishes the `software/` link for accessing those logs.
+`sudo ./run-inspection.sh report --sn SN001 --type software` regenerates the JSON for the latest completed inventory of that type, not an unrelated later workload. It does not start an inspection. Use the manifest path printed by each command to locate its evidence. Standalone workloads do not replace an earlier full inspection report.
 
 ## Choose the load and duration
 
@@ -203,7 +197,7 @@ Add `--burning PROFILE` to select a profile explicitly.
 | Option | Meaning |
 | --- | --- |
 | `--burn-seconds N` | Duration of the load. The default is 3,600 seconds. For a short trial, set `--burn-seconds 30`. |
-| `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the full or staged software inspection. |
+| `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the integrated or standalone burn-in. |
 | `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. Furiosa RNGD and Tenstorrent tests use all detected chips. |
 | `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 85 and the allowed range is 1 to 95. |
 | `--cpu-temp-limit N` | CPU burn-in stop temperature in °C. The default is 105 and the allowed range is 1 to 105. |
@@ -213,7 +207,7 @@ Add `--burning PROFILE` to select a profile explicitly.
 | `--fio FILE` | fio binary to use. The default is `fio` on `PATH`. |
 | `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. With either option, NCCL is skipped unless you explicitly supply a test executable with `--nccl FILE`. |
 
-NCCL checks data transfer between at least two selected NVIDIA GPUs. Hardware inspections, `cpu-only`, standalone `burn` and `initial` skip NCCL. `--burning off` alone does **not** suppress it in software `run` or `step tests`. Large selections are grouped by topology; consult `28_nccl.log` for actual groups, exclusions and fallback decisions.
+NCCL checks data transfer between at least two selected NVIDIA GPUs. Hardware inspections, `cpu-only`, standalone `burn` and `initial` skip NCCL. `--burning off` alone does **not** suppress it in software `run`. Large selections are grouped by topology; consult `28_nccl.log` for actual groups, exclusions and fallback decisions.
 
 With a write-capable `full` profile on a new release, the root NVMe may be tested via a temporary file under `/tmp` or `/.sw-inspect-fio.*` with at least 2 GiB free. `heat` and `mixed` target 20% of free space (1–64 GiB). Unmounted raw targets are read only. `--scratch DIR` restricts other writable mount points. The built-in `readonly` profile uses raw reads, including the root NVMe, with `fio --readonly` and no scratch files.
 
@@ -292,15 +286,15 @@ jq -r '.items | to_entries[] | select(.value.status=="error" or .value.status=="
 | --- | --- |
 | Installation is waiting or stopped | Check the foreground output, `logs/run-inspection/`, and `platform status`. A missing dependency is not permission to install it globally. |
 | Exit code `3` | For `awaiting_reboot`, manually reboot and resume the saved inspection. For a standalone install, repeat the installation after reboot. `config` does not create a resumable inspection. |
-| Exit code `2`, `blocked`, `tests_failed`, `step_failed`, or `export_failed` | Check `manifest.json`, `00_prepare.log` and the failed items. `tests_failed` can still publish evidence. Do not treat the presence of a report as success. |
+| Exit code `2`, `blocked`, `tests_failed`, or `export_failed` | Check `manifest.json`, `00_prepare.log` and the failed items. `tests_failed` can still publish evidence. Do not treat the presence of a report as success. |
 | The disk test is missing | Check `27_disk_test.log`, the selected profile, and the available scratch path. For a new server's root NVMe, verify write access and free space on the root filesystem. |
 | No NCCL result | Check the selected NVIDIA GPU count and the reason stated in `28_nccl.log`. |
-| A final diagnostic attachment is missing | Read `32_log_bundle.log` and `raw/32_log_bundle.log`. Run `step logs` with the same S/N and output location to refresh diagnostics. |
+| A final diagnostic attachment is missing | Read `32_log_bundle.log` and `raw/32_log_bundle.log`. Run `logs` with the same S/N and output location to refresh diagnostics. |
 | The results are in a different directory | Check the manifest path printed at startup and whether the run used `--output DIR` or `MANYCORE_STORAGE_ROOT`. |
 
 ## Advanced and maintenance tasks
 
-- To change the results location only, use `--output /path/to/results` and reuse that path for later staged commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
+- To change the results location only, use `--output /path/to/results` and reuse that path for later commands and status queries. To relocate the results, logs, and build directories together, set `MANYCORE_STORAGE_ROOT`. When running through `sudo`, pass the variable explicitly, for example `sudo env MANYCORE_STORAGE_ROOT=/path/to/storage bash run-inspection.sh --sn SN001 --inspection-type hardware`.
 - For Docker, StorCLI, firmware, kernel management, vendor-specific troubleshooting, and app integration, see the [Inspection handover and maintenance](docs/inspection-handover.md) guide.
 - Accelerator support (NVIDIA, Furiosa RNGD, Tenstorrent) lives in vendor adapters under `inspection-lib/accel/`. Every stage (driver setup, burn-in tools, burn-in, temperature guard, dashboard, idle temperatures, diagnostics) goes through them. To add a vendor such as AMD, follow `inspection-lib/accel/README.md` and run `bash inspection-lib/accel/check.sh`.
 - Isolated tools live under `.tmp/isolated-root/` in the checkout. The platform validates the environment before reuse. Keep this checkout on persistent storage and do not remove it during a run. See the [isolation design](docs/inspection-tool-isolation.md). `--host-setup`, `--setup`, `--install-docker`, `--driver`, and `--cuda` are not supported inspection options.
@@ -319,17 +313,18 @@ Use `bash <script>` to run a module directly, or use the matching `run-inspectio
 | Full inspection | `inspection-lib/workflow.sh run --release TYPE` | `run --release TYPE` |
 | Resume after reboot | `inspection-lib/workflow.sh resume` | `resume` |
 | Check platform / install isolated inspection tools | `inspection-lib/platform.sh info` / `install` | `platform info` / `platform install` |
-| Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `prepare-tools` |
+| Install isolated tools without running load | `inspection-lib/isolated-tools.sh` | `platform install` |
 | Initial accelerator inspection | `inspection-lib/initial-inspection.sh` | `initial` |
 | Driver-only installation | `inspection-lib/drivers.sh` | `install driver` |
-| Optional isolated preparation | `inspection-lib/setup.sh` | `step prepare` |
-| Hardware inventory | `inspection-lib/collect.sh` | `inspect` or `step baseline` |
-| Burn-in and communication tests | `inspection-lib/stress-tests.sh` | `step tests` |
-| Final diagnostic archive | `inspection-lib/log-bundle.sh` | `logs` or `step logs` |
+| Prepare accelerator workloads | `inspection-lib/setup.sh` | `install burnin` |
+| Hardware inventory | `inspection-lib/collect.sh` | `inspect` |
+| Burn-in only | `inspection-lib/stress-tests.sh` | `burn` |
+| NVIDIA communication only | `inspection-lib/nccl.sh` | `nccl` |
+| Final diagnostic archive | `inspection-lib/log-bundle.sh` | `logs` |
 | Status | `inspection-lib/progress.sh` | `status` |
 | Live hardware monitor | `inspection-lib/burn-dashboard.sh` | `monitor` |
 | Read-only MegaRAID status (`status`, `controllers`, `disks`, `events`) | `inspection-lib/raid.sh` | `raid` |
 
-The standalone scripts and the CLI reuse the same modules. `inspection-lib/stress-tests.sh` maps to **`step tests`**, not the shorter `burn` workflow. Internal helper libraries are sourced, not commands.
+The standalone scripts and the CLI reuse the same modules. Internal helper libraries are sourced, not commands.
 
 On Ubuntu, the first isolated preparation downloads Ubuntu Base once into `.tmp/isolated-root/cache/`. Later runs validate the existing tool environment and reuse the verified archive when a new root is needed. If the archive is corrupt, preparation downloads and verifies a replacement. APT still needs access to package repositories. Rocky Linux does not use an Ubuntu Base archive.

@@ -30,7 +30,7 @@ remediate_nvidia_persistence() {
     local unit_src=$script_dir/setup/nvidia-persistence.service
     local unit_name=nvidia-persistence.service
     local idx pstate total=0 enabled=0 disabled=0 na=0
-    local orig_body action fail= step_out post_csv post_view post status=collected
+    local orig_body action fail= unit_output post_csv post_view post status=collected
     [[ -s $raw ]] || return 0
     while IFS=',' read -r idx pstate; do
         pstate=${pstate//[[:space:]]/}
@@ -58,14 +58,14 @@ remediate_nvidia_persistence() {
     # RemainAfterExit=yes 유닛은 이미 active (exited)면 start로 재실행되지 않는다.
     if [[ ! -r $unit_src ]]; then
         fail="설치 유닛을 읽을 수 없음: $unit_src"
-    elif ! step_out=$(install -m 0644 -- "$unit_src" "$unit_dir/$unit_name" 2>&1); then
-        fail="유닛 설치 실패: $step_out"
-    elif ! step_out=$(systemctl daemon-reload 2>&1); then
-        fail="daemon-reload 실패: $step_out"
-    elif ! step_out=$(systemctl enable "$unit_name" 2>&1); then
-        fail="enable 실패: $step_out"
-    elif ! step_out=$(systemctl restart "$unit_name" 2>&1); then
-        fail="restart 실패: $step_out"
+    elif ! unit_output=$(install -m 0644 -- "$unit_src" "$unit_dir/$unit_name" 2>&1); then
+        fail="유닛 설치 실패: $unit_output"
+    elif ! unit_output=$(systemctl daemon-reload 2>&1); then
+        fail="daemon-reload 실패: $unit_output"
+    elif ! unit_output=$(systemctl enable "$unit_name" 2>&1); then
+        fail="enable 실패: $unit_output"
+    elif ! unit_output=$(systemctl restart "$unit_name" 2>&1); then
+        fail="restart 실패: $unit_output"
     fi
     if [[ -n $fail ]]; then
         write_result 24_persistence error "$orig_body"$'\n\n'"$action$fail" "raw/24_persistence.log"
@@ -447,7 +447,20 @@ collect_baseline() {
         write_result 24_persistence not_collected 'NVIDIA GPU 미장착'
     fi
 }
+collect_inventory() {
+    stage baseline
+    collect_baseline
+    capture_inspection_data_hardware
+    collect_component_serials
+}
+
+inspect_only() {
+    record_accelerators || printf '가속기 감지 실패 · 일반 수집 계속\n' >&2
+    collect_inventory
+    finish_independent_result
+    publish_for_review
+}
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
-    run_step_entry "${BASH_SOURCE[0]}" baseline "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" inspect "$@"
 fi

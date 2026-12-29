@@ -125,6 +125,12 @@ init_results() {
            | from_entries)}' > "$manifest"
 }
 
+finish_independent_result() {
+    update_manifest --arg command "$mode" --arg at "$(timestamp)" '
+        .command=$command | .finished_at=$at |
+        .items |= with_entries(if .value.status=="pending" then .value.status="not_collected" else . end)'
+}
+
 publish_manycore_result() {
     local rc=0
     check_result_path "$run_dir" || return 1

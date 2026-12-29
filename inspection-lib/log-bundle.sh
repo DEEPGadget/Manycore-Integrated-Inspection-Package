@@ -198,7 +198,21 @@ collect_log_bundle() {
     write_result "$id" "$status" "$summary" "$raw" '' "$attachments"
 }
 
+collect_diagnostics() {
+    local accelerators=${accelerators:-}
+    if [[ -z $accelerators ]]; then accelerators=$(detect_accelerators) || accelerators=; fi
+    stage final_logs
+    raid 29_raid_events /call show events
+    collect_log_bundle
+}
+
+logs_only() {
+    collect_diagnostics
+    finish_independent_result
+    stage ready_for_review
+    printf '진단 결과: %s\n' "$run_dir"
+}
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
-    run_step_entry "${BASH_SOURCE[0]}" logs "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" logs "$@"
 fi

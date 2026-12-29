@@ -488,6 +488,7 @@ run_burnin() {
         idle_check_failed=1
         write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
         if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
+        write_result 27_disk_test not_collected 'GPU 유휴 온도 확인 실패 · NVMe 부하 시작 전 중단'
         return 0
     fi
     run_command 30 "$work/cpu-idle.log" "$work/cpu-idle.stderr" sensors || :
@@ -981,7 +982,7 @@ run_stress_tests() {
     if [[ $inspection_type == hardware ]]; then
         write_result 28_nccl not_collected 'NCCL은 소프트웨어 검수에서 실행합니다.'
     elif (( burn_phase_only )); then
-        write_result 28_nccl not_collected '초기검수는 NCCL 시험 생략'
+        write_result 28_nccl not_collected '단독 번인 및 초기검수에서는 NCCL 시험 생략'
     elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
     elif (( idle_check_failed )); then
@@ -1003,7 +1004,39 @@ run_stress_tests() {
     fi
 }
 
+workload_only() {
+    local failed= id=25_burnin
+    if [[ $mode == nccl ]]; then id=28_nccl; fi
+    stage test_prepare
+    if ! record_accelerators || ! prepare_tests; then
+        write_result "$id" not_collected '대상 또는 준비 오류 · 00_prepare 확인'
+        finish_independent_result
+        stage blocked
+        return 2
+    fi
+    stage tests
+    if [[ $mode == nccl ]]; then
+        if ! has_accelerator nvidia || (( selected_gpu_count < 2 )) || [[ ! -x $nccl ]]; then
+            write_result 28_nccl error 'NCCL에는 사용 가능한 NVIDIA GPU 2개 이상과 all_reduce_perf가 필요합니다.'
+        else
+            collect_nccl_comparison
+        fi
+    else
+        run_stress_tests
+    fi
+    failed=$(inspection_failed_tests) || return 2
+    if ! jq -e --arg id "$id" '.items[$id].status=="collected"' "$manifest" >/dev/null; then
+        failed=${failed:-$id}
+    fi
+    finish_independent_result
+    if [[ -n $failed ]]; then
+        update_manifest --arg failed "$failed" '.failed_tests=$failed'
+        stage tests_failed
+        return 2
+    fi
+    stage ready_for_review
+}
+
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    source "$(dirname -- "${BASH_SOURCE[0]}")/steps.sh"
-    run_step_entry "${BASH_SOURCE[0]}" tests "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" burn "$@"
 fi

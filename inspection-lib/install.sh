@@ -28,8 +28,7 @@ ensure_vendor_workload() {
         nvidia)
             if [[ -n ${burnin:-} ]]; then [[ -f $burnin && -x $burnin ]]; return; fi
             if (( ! install_cuda )); then
-                gadget_dir=${BURN_DIR:-$setup_workdir/projects/gadget-burn}
-                [[ -x $gadget_dir/gadget_burn ]] || { printf 'CUDA 준비 생략: 기존 gadget_burn 실행 파일이 없습니다.\n' >&2; return 2; }
+                gadget_dir=$(existing_gadget_dir) || { printf 'CUDA 준비 생략: 기존 gadget_burn 실행 파일이 없습니다.\n' >&2; return 2; }
             else
                 ensure_isolated_gadget_burn || return
             fi ;;

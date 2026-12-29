@@ -73,16 +73,6 @@ inspection_status() {
                 label='시험 오류 또는 중단 · 결과 확인 필요'
                 detail=$(jq -r '.failed_tests // ""' "$file") ;;
             ready_for_review) label='결과 확인 가능' ;;
-            step_complete)
-                if jq -e '.steps[.last_step].status=="error"' "$file" >/dev/null; then
-                    label='단계 실행 실패'
-                else
-                    label='단계 실행 완료'
-                fi
-                detail=$(jq -r '"최근 단계: \(.last_step) | \(.steps[.last_step].status)"' "$file") ;;
-            step_failed)
-                label='단계 실행 실패'
-                detail=$(jq -r '"실패 단계: \(.last_step)"' "$file") ;;
             blocked) label='검수 중단 · 준비 오류' ;;
             interrupted) label='검수 중단 · 사용자 중지' ;;
             *) label=$stage_name ;;
@@ -97,7 +87,7 @@ inspection_status() {
             previous=$snapshot
         fi
         if (( ! follow )); then return 0; fi
-        case "$stage_name" in awaiting_reboot|tests_failed|ready_for_review|export_failed|step_complete|step_failed|blocked|interrupted) return 0 ;; esac
+        case "$stage_name" in awaiting_reboot|tests_failed|ready_for_review|export_failed|blocked|interrupted) return 0 ;; esac
         sleep 2
     done
 }

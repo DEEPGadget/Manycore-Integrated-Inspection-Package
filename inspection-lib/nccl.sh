@@ -1,3 +1,7 @@
+#!/usr/bin/env bash
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" nccl "$@"
+fi
 
 cuda_path() {
     local major minor
@@ -42,9 +46,6 @@ find_cached_nccl() {
     printf '%s/nccl-tests/build/all_reduce_perf\n' "$directory"
 }
 
-is_managed_nccl() {
-    [[ $1 == "$manycore_build_dir/nccl-tests/"* ]]
-}
 nccl_command() {
     local rc=0 seconds=$1
     shift

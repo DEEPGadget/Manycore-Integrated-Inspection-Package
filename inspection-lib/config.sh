@@ -22,8 +22,40 @@ _config_file_state() {
     printf 'matched'
 }
 
+# pending is local to the caller. An unreadable command line is not a mismatch.
+_config_grub_runtime() {
+    local cmdline token iommu=0 aspm=0
+    pending=0
+    read -r cmdline < /proc/cmdline || return 1
+    local -a args
+    read -ra args <<< "$cmdline"
+    for token in "${args[@]}"; do
+        case $token in
+            --) break ;;
+            iommu=pt) iommu=$((iommu+1)) ;;
+            pcie_aspm=off) aspm=$((aspm+1)) ;;
+            iommu|pcie_aspm|iommu=*|pcie_aspm=*) pending=1 ;;
+        esac
+    done
+    (( iommu == 1 && aspm == 1 )) || pending=1
+}
+
+_config_grub_ready() {
+    local pending
+    _config_grub_runtime && (( ! pending ))
+}
+
+# grub.pending tracks unfinished generation; grub.reboot survives snapshot
+# removal and failures in subsequent keys until a different boot is seen.
+_config_update_grub() {
+    [[ -e $marker ]] || _config_publish "$marker" "$boot" 0600 || return 1
+    update-grub || return 1
+    if [[ -e $state/grub.pending ]]; then unlink "$state/grub.pending" || return 1; fi
+    reboot_needed=1
+}
+
 _config_dropin() {
-    local path template current periodic cmdline pending=0 token iommu=0 aspm=0
+    local path template current periodic pending=0 marker=$state/grub.reboot boot previous
     if [[ $key == updates ]]; then
         path=/etc/apt/apt.conf.d/99-disable-auto-upgrades
         if ! command -v apt-config >/dev/null; then
@@ -36,17 +68,7 @@ _config_dropin() {
         path=/etc/default/grub.d/99-manycore-inspection.cfg
         command -v update-grub >/dev/null || { printf 'update-grub 필요 (grubby 전체 변경 미지원)\n' >&2; return 1; }
         template=$(_config_grub_template) || return 1
-        read -r cmdline < /proc/cmdline || return 1
-        local -a args
-        read -ra args <<< "$cmdline"
-        for token in "${args[@]}"; do
-            case $token in
-                iommu=pt) iommu=$((iommu+1)) ;;
-                pcie_aspm=off) aspm=$((aspm+1)) ;;
-                iommu=*|pcie_aspm=*) pending=1 ;;
-            esac
-        done
-        (( iommu == 1 && aspm == 1 )) || pending=1
+        _config_grub_runtime || return 1
     fi
     current=$(_config_file_state "$path" "$template") || { printf '관리 대상과 다른 파일: %s\n' "$path" >&2; return 1; }
     if [[ -e $snapshot ]]; then
@@ -63,13 +85,20 @@ _config_dropin() {
         if [[ $action == diff && $current == absent ]]; then printf '+ %s\n' "$template"; fi
         return 0
     fi
+    if [[ $key == grub ]]; then
+        read -r boot < /proc/sys/kernel/random/boot_id && [[ -n $boot && ! -L $marker ]] || return 1
+        if [[ -e $marker ]]; then
+            [[ -f $marker ]] && read -r previous < "$marker" && [[ -n $previous ]] || return 1
+            if [[ $previous == "$boot" ]]; then reboot_needed=1
+            else unlink "$marker" || return 1
+            fi
+        fi
+    fi
     if [[ $action == restore ]]; then
         [[ -e $snapshot ]] || { printf '%s: 복원할 변경 없음\n' "$key"; return; }
         if [[ $current == matched ]]; then unlink "$path" || return 1; fi
         if [[ $key == grub ]]; then
-            update-grub || return 1
-            if [[ -e $state/grub.pending ]]; then unlink "$state/grub.pending" || return 1; fi
-            reboot_needed=1
+            _config_update_grub || return 1
         fi
         unlink "$snapshot" || return 1
         return 0
@@ -84,9 +113,9 @@ _config_dropin() {
     fi
     if [[ $key == grub ]]; then
         if [[ -e $state/grub.pending ]]; then
-            update-grub && unlink "$state/grub.pending" || return 1
+            _config_update_grub || return 1
         fi
-        reboot_needed=$pending
+        if (( pending )); then reboot_needed=1; fi
     else
         periodic=$(apt-config shell PERIODIC APT::Periodic::Enable) || return 1
         [[ ${periodic%;} == "PERIODIC='0'" ]] || return 1
@@ -193,7 +222,7 @@ _config_run() {
 
 apply_inspection_config() {
     config_reboot_reasons=()
-    [[ ${inspection_type:-} == software && ${release_type:-} == new ]] || return 0
+    [[ ${mode:-} == start && ${factory_run:-0} == 1 && ${inspection_type:-} == software && ${release_type:-} == new ]] || return 0
     [[ ${accelerators+x} ]] || return 2
     _config_run apply all "$accelerators"
 }

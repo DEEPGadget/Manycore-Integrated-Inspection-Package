@@ -263,7 +263,7 @@ export_inspection_data() (
         (if $result_stage!="" then .stage=$result_stage else . end) |
         {components:$components[0], serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
          gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
-         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 elif .stage=="tests_failed" then 2 else null end),
+         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" then 0 elif .stage=="tests_failed" then 2 else null end),
          inspection:{serial,case_id,hostname,inspection_type,release_type,started_at,finished_at,stage,items}}
         ' "$manifest" > "$work/inspection-data.json" || return
     mv -fT -- "$work/inspection-data.json" "$run_dir/inspection-data.json"
@@ -377,6 +377,29 @@ publish_inspection_outputs() {
         mv -fT -- "$run_dir/.cross-check.link" "$case_dir/cross-check.json" || return
     fi
     printf '검수 자료 %s\n실행 이력 %s\n' "$case_dir/$inspection_type" "$run_dir" >&2
+}
+
+regenerate_report() {
+    local candidate
+    case_dir=$(result_directory)
+    [[ -d $case_dir ]] && check_root_path "$case_dir" && check_root_path "$case_dir/raw" || die '검수 이력 경로를 확인하세요.'
+    lock_results "$output" || return 2
+    manifest=
+    for candidate in "$case_dir"/raw/[0-9]*T*/manifest.json; do
+        [[ -f $candidate && -r ${candidate%/*}/06_memory.log ]] || continue
+        check_root_path "${candidate%/*}" && check_root_path "$candidate" || die '검수 이력 소유권을 확인하세요.'
+        if jq -e --arg sn "$serial" --arg type "$inspection_type" '.serial==$sn and .inspection_type==$type and (.stage=="ready_for_review" or .stage=="tests_failed")' "$candidate" >/dev/null; then
+            manifest=$candidate
+        fi
+    done
+    [[ -n $manifest ]] || die '보고서를 만들 기존 장비 수집 결과가 없습니다.'
+    run_dir=${manifest%/*}
+    host=$(jq -er '.hostname' "$manifest") || return 2
+    run_started_at=$(jq -er '.started_at' "$manifest") || return 2
+    release_type=$(jq -er '.release_type' "$manifest") || return 2
+    export_inspection_data || return 2
+    publish_manycore_result || return 2
+    printf '보고서: %s/inspection-data.json\n' "$run_dir"
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then

@@ -50,18 +50,31 @@ _nv_prepare_cuda() {
         $(realpath -e -- "$root") == "$root" ]] || { _nv_error '격리 루트를 확인하세요.'; return 1; }
     toolkit=/usr/local/cuda-$version
     tag=${version/./-}
-    if [[ ! -x $root$toolkit/bin/nvcc || ! -s $root$toolkit/targets/x86_64-linux/include/cuda_runtime.h ||
-        ! -s $root$toolkit/targets/x86_64-linux/lib/libcudart.so || ! -x $root/usr/bin/g++ ||
+    local target=$root$toolkit/targets/x86_64-linux attempt
+    local -a repair
+    if [[ ! -x $root$toolkit/bin/nvcc || ! -s $target/include/cuda_runtime.h ||
+        ! -s $target/lib/libcudart.so || ! -x $root/usr/bin/g++ ||
         ! -x $root/usr/bin/make || ! -s $root/etc/apt/sources.list.d/inspection-cuda.list ]]; then
         _nv_repository || { _nv_error '저장소 준비 실패'; return 1; }
-        isolated_install_packages "cuda-nvcc-$tag" "cuda-cudart-dev-$tag" g++ make || return
+        isolated_install_packages "cuda-nvcc-$tag" "cuda-cudart-dev-$tag" "cuda-cudart-$tag" g++ make || return
     fi
-    identity=$(_nv_chroot "$toolkit/bin/nvcc" --version | nccl_toolkit_identity) || return
-    [[ $identity == "$version "* && -x $root/usr/bin/g++ && -x $root/usr/bin/make &&
-        -s $root$toolkit/targets/x86_64-linux/include/cuda_runtime.h &&
-        -s $root$toolkit/targets/x86_64-linux/lib/libcudart.so ]] || {
-        _nv_error "CUDA $version nvcc·헤더·런타임 확인 실패"; return 1;
-    }
+    # dpkg status alone cannot detect deleted payloads. Repair once under the writer lease.
+    for attempt in 1 2; do
+        repair=()
+        identity=
+        if [[ -x $root$toolkit/bin/nvcc ]]; then
+            identity=$(_nv_chroot "$toolkit/bin/nvcc" --version | nccl_toolkit_identity) || identity=
+        fi
+        [[ $identity == "$version "* ]] || repair+=("cuda-nvcc-$tag")
+        [[ -s $target/include/cuda_runtime.h && ( -s $target/lib/libcudart.so || -L $target/lib/libcudart.so ) ]] ||
+            repair+=("cuda-cudart-dev-$tag")
+        [[ -s $target/lib/libcudart.so ]] || repair+=("cuda-cudart-$tag")
+        [[ -x $root/usr/bin/g++ ]] || repair+=(g++)
+        [[ -x $root/usr/bin/make ]] || repair+=(make)
+        (( ${#repair[@]} )) || break
+        if (( attempt == 2 )); then _nv_error "CUDA $version 설치 확인 실패: ${repair[*]}"; return 1; fi
+        isolated_packages_write reinstall "${repair[@]}" || return
+    done
     cuda=$version
 }
 
@@ -84,11 +97,21 @@ _nv_prepare_nccl() {
         _nv_chroot apt-get install -y --no-install-recommends --allow-downgrades \
             "libnccl2=$pair" "libnccl-dev=$pair" || return
     fi
-    [[ $(_nv_installed_nccl) == "$pair" &&
-        ( -s $isolated_work/root/usr/include/nccl.h || -s $isolated_work/root/usr/include/x86_64-linux-gnu/nccl.h ) &&
-        -s $isolated_work/root/usr/lib/x86_64-linux-gnu/libnccl.so.2 ]] || {
-        _nv_error "NCCL $pair 설치 확인 실패"; return 1;
-    }
+    local usr=$isolated_work/root/usr attempt
+    local libs=$usr/lib/x86_64-linux-gnu
+    local -a repair
+    for attempt in 1 2; do
+        [[ $(_nv_installed_nccl) == "$pair" ]] || { _nv_error "NCCL $pair 버전 확인 실패"; return 1; }
+        repair=()
+        [[ -s $libs/libnccl.so.2 ]] || repair+=("libnccl2=$pair")
+        # The development symlink is also dangling when only the runtime is missing.
+        [[ ( -s $usr/include/nccl.h || -s $usr/include/x86_64-linux-gnu/nccl.h ) &&
+            ( -s $libs/libnccl.so || ( -L $libs/libnccl.so && ! -s $libs/libnccl.so.2 ) ) ]] ||
+            repair+=("libnccl-dev=$pair")
+        (( ${#repair[@]} )) || break
+        if (( attempt == 2 )); then _nv_error "NCCL $pair 설치 확인 실패"; return 1; fi
+        _nv_chroot apt-get install -y --no-install-recommends --reinstall "${repair[@]}" || return
+    done
     _nv_nccl_version=$pair
 }
 
@@ -109,7 +132,7 @@ _nv_host_driver() {
     printf '%s\n' "$driver"
 }
 
-_nv_wrapper() {
+_nv_wrapper_text() {
     local binary=$1 output=$2 driver=$3 root="$isolated_work/root" libs loader deps
     libs=$root/usr/lib/x86_64-linux-gnu
     loader=$libs/ld-linux-x86-64.so.2
@@ -136,8 +159,40 @@ _nv_wrapper() {
         printf 'exec %q ' "${command[0]}"
         printf '%q ' "${command[@]:1}" "$binary"
         printf '"$@"\n'
-    } > "$output" || return
-    chmod 755 -- "$output"
+    }
+}
+
+_nv_wrapper() {
+    local text
+    text=$(_nv_wrapper_text "$@") || return
+    printf '%s\n' "$text" > "$2" || return
+    chmod 755 -- "$2"
+}
+
+_nv_gadget_revision=261e4c973179bf510c0c205647a0d77b0c630935
+
+# Revalidate the published wrapper without rebuilding or executing the workload.
+_nv_existing_gadget() {
+    local requested=${cuda:-} cuda binary driver expected wrapper=$isolated_work/bin/gadget_burn
+    isolated_cache_available && [[ -f $wrapper && -x $wrapper ]] && isolated_safe "$wrapper" || return 1
+    for binary in "$isolated_work/root/opt/gadget-burn-"*"-$_nv_gadget_revision/gadget_burn"; do
+        [[ -f $binary && -x $binary ]] || continue
+        cuda=${binary#"$isolated_work/root/opt/gadget-burn-"}
+        cuda=${cuda%"-$_nv_gadget_revision/gadget_burn"}
+        [[ $cuda =~ ^[1-9][0-9]\.[0-9]+$ && ${requested:-$cuda} == "$cuda" ]] || continue
+        driver=$(_nv_host_driver) && expected=$(_nv_wrapper_text "$binary" "$wrapper" "$driver") &&
+            [[ $(<"$wrapper") == "$expected" ]] && return 0
+    done
+    return 1
+}
+
+existing_gadget_dir() {
+    local directory=${BURN_DIR:-$setup_workdir/projects/gadget-burn}
+    if [[ -z ${BURN_DIR:-} && -n ${isolated_work:-} ]] && _nv_existing_gadget; then
+        directory=$isolated_work/bin
+    fi
+    [[ -f $directory/gadget_burn && -x $directory/gadget_burn ]] || return 1
+    printf '%s\n' "$directory"
 }
 
 _nv_build() {
@@ -146,7 +201,7 @@ _nv_build() {
     local -a packages=(git) build_flags=()
     case $project in
         gadget-burn)
-            revision=261e4c973179bf510c0c205647a0d77b0c630935
+            revision=$_nv_gadget_revision
             url=https://github.com/DEEPGadget/gadget-burn.git
             key=gadget-burn-$cuda-$revision
             artifact=gadget_burn

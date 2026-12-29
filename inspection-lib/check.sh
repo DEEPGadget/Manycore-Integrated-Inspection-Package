@@ -25,8 +25,12 @@ inspection_check() {
             if accel_call "$vendor" driver_ready; then printf '[확인] %s 드라이버\n' "$vendor"
             else printf '[미준비] %s 드라이버\n' "$vendor" >&2; failed=1; fi
             if [[ $vendor == nvidia ]]; then
-                if ! have gadget_burn && [[ ! -x $setup_workdir/projects/gadget-burn/gadget_burn ]]; then
+                if ! existing_gadget_dir >/dev/null; then
                     printf '[미준비] gadget-burn · install gadget-burn 필요\n' >&2; failed=1
+                fi
+            elif [[ $vendor == furiosa-rngd ]]; then
+                if ! existing_rngd_tool_dir >/dev/null; then
+                    printf '[미준비] %s · install burnin 필요\n' "$vendor" >&2; failed=1
                 fi
             elif ! accel_call "$vendor" burn_tool_ready; then
                 printf '[미준비] %s · install burnin 필요\n' "$vendor" >&2; failed=1

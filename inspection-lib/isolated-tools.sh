@@ -180,6 +180,12 @@ isolated_with_exclusive() {
     return "$rc"
 }
 
+# Readers must keep the shared lease and never use a half-installed root.
+isolated_cache_available() {
+    [[ -n ${isolated_work_fd:-} && -n ${isolated_work:-} && -d $isolated_work/root &&
+        ! -e $isolated_work/pending && ! -L $isolated_work/pending ]]
+}
+
 isolated_activate() {
     if [[ ${PATH%%:*} != "$isolated_work/bin" ]]; then export PATH="$isolated_work/bin:$PATH"; fi
     export MANYCORE_ISOLATED_PACKAGES=1
@@ -331,7 +337,7 @@ isolated_probe_tool() {
 
 isolated_ready() {
     local pkg version name rc=0
-    [[ -d $isolated_work/root && -d $isolated_work/bin && ! -e $isolated_work/pending && ! -L $isolated_work/pending ]] || return 1
+    isolated_cache_available && [[ -d $isolated_work/bin ]] || return 1
     for pkg in "$@"; do
         if version=$(isolated_package_version "$pkg"); then
             printf 'package %s %s\n' "$pkg" "$version"
@@ -396,5 +402,5 @@ isolated_status() (
 )
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" prepare-tools "$@"
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/../run-inspection.sh" platform install "$@"
 fi
