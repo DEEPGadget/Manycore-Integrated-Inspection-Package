@@ -314,13 +314,15 @@ isolated_probe_tool() {
     local name=$1 tool="$isolated_work/bin/$1" flag=--version value expected
     [[ -f $tool && -x $tool ]] && isolated_safe "$tool" || return 1
     expected=$(isolated_wrapper "$name") || return 1
-    cmp -s -- "$tool" <(printf '%s\n' "$expected") || return 1
+    [[ $(<"$tool") == "$expected" ]] || return 1
     case $name in
         nvme) flag=version ;; sensors) flag=-v ;; lshw) flag=-version ;;
         ipmitool|sar|iostat|lsusb) flag=-V ;;
         jq) "$tool" -en '1 == 1' >/dev/null || return 1 ;;
     esac
     value=$("$tool" "$flag" 2>&1) || return 1
+    # Ubuntu's lshw can exit 0 with a blank version; package metadata is authoritative.
+    if [[ $name == lshw && -z $value ]]; then value=$(isolated_package_version lshw) || return 1; fi
     [[ -n $value ]] || return 1
     printf 'tool %s %s\n' "$name" "${value%%$'\n'*}"
 }
