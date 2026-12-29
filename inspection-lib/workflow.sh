@@ -2,7 +2,7 @@
 
 publish_for_review() {
     stage exporting
-    if ! publish_inspection_outputs; then
+    if ! publish_inspection_outputs "${1:-ready_for_review}"; then
         printf '검수 자료 생성 실패 · 원본 결과 %s\n' "$run_dir" >&2
         stage export_failed
         return 2

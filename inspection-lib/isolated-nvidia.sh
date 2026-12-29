@@ -142,17 +142,24 @@ _nv_wrapper() {
 
 _nv_build() {
     local project=$1 driver=$2 root="$isolated_work/root" toolkit=/usr/local/cuda-$cuda tag=${cuda/./-}
-    local source work output artifact key
-    local -a packages=()
+    local source work output artifact key url revision
+    local -a packages=(git) build_flags=()
     case $project in
         gadget-burn)
-            key=gadget-burn-$cuda
+            revision=261e4c973179bf510c0c205647a0d77b0c630935
+            url=https://github.com/DEEPGadget/gadget-burn.git
+            key=gadget-burn-$cuda-$revision
             artifact=gadget_burn
-            packages=("libcublas-dev-$tag" "cuda-nvml-dev-$tag") ;;
+            packages+=("libcublas-dev-$tag" "cuda-nvml-dev-$tag")
+            # The build root deliberately has no GPU for -arch=native detection.
+            build_flags=(mode=ptx)
+            if (( ${cuda%.*} >= 13 )); then build_flags+=(PTX_FLAGS=-arch=compute_75); fi ;;
         nccl-tests)
+            revision=$nccl_tests_revision
+            url=https://github.com/NVIDIA/nccl-tests.git
             key=nccl-tests-$_nv_nccl_version-$nccl_tests_revision
             artifact=build/all_reduce_perf
-            packages=(git "cuda-nvtx-$tag") ;;
+            packages+=("cuda-nvtx-$tag") ;;
         *) return 2 ;;
     esac
     output=$isolated_work/bin/${artifact##*/}
@@ -163,20 +170,12 @@ _nv_build() {
     fi
     isolated_install_packages "${packages[@]}" || return
     work=$(_nv_chroot mktemp -d /opt/inspection-build.XXXXXXXX) || return
-    if [[ $project == gadget-burn ]]; then
-        # Clone only, never --packages-only. Keep host git credentials outside the chroot.
-        timeout 600 env -u SUDO_USER GIT_TERMINAL_PROMPT=0 MANYCORE_SETUP_WORKDIR="$isolated_work" \
-            bash "$script_dir/setup/install-projects.sh" --clone-only gadget-burn || return
-        cp -a -- "$isolated_work/projects/gadget-burn/." "$root$work/" || return
-    else
-        _nv_chroot git init "$work" || return
-        _nv_chroot env GIT_TERMINAL_PROMPT=0 git -C "$work" fetch --depth=1 \
-            https://github.com/NVIDIA/nccl-tests.git "$nccl_tests_revision" || return
-        _nv_chroot git -C "$work" checkout --detach "$nccl_tests_revision" || return
-    fi
+    _nv_chroot git init "$work" || return
+    _nv_chroot env GIT_TERMINAL_PROMPT=0 git -C "$work" fetch --depth=1 "$url" "$revision" || return
+    _nv_chroot git -C "$work" checkout --detach "$revision" || return
     # Driver stubs are link-time inputs only; never add them to the runtime search path.
     _nv_chroot env "PATH=$toolkit/bin:/usr/bin:/bin" "LIBRARY_PATH=$toolkit/targets/x86_64-linux/lib/stubs" \
-        make -C "$work" -j4 "CUDA_HOME=$toolkit" || return
+        make -C "$work" -j4 "CUDA_HOME=$toolkit" "${build_flags[@]}" || return
     [[ -x $root$work/$artifact ]] || { _nv_error "$artifact 생성 실패"; return 1; }
     if [[ -e $root$source ]]; then _nv_chroot mv -T "$source" "$work.previous" || return; fi
     _nv_chroot mv -T "$work" "$source" || return

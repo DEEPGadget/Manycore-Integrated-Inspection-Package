@@ -263,7 +263,7 @@ export_inspection_data() (
         (if $result_stage!="" then .stage=$result_stage else . end) |
         {components:$components[0], serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
          gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
-         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 else null end),
+         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" or .stage=="step_complete" then 0 elif .stage=="tests_failed" then 2 else null end),
          inspection:{serial,case_id,hostname,inspection_type,release_type,started_at,finished_at,stage,items}}
         ' "$manifest" > "$work/inspection-data.json" || return
     mv -fT -- "$work/inspection-data.json" "$run_dir/inspection-data.json"
@@ -358,11 +358,11 @@ publish_inspection_outputs() {
     if [[ ${run_dir%/*} != "$case_dir/raw" ]]; then
         # A saved run from before timestamped archives stays in its original location.
         update_manifest --arg release "$release_type" '.inspection_type="software" | .release_type=$release' || return
-        export_inspection_data ready_for_review || return
+        export_inspection_data "${1:-ready_for_review}" || return
         printf 'SW 검수 자료 %s\n' "$run_dir" >&2
         return 0
     fi
-    export_inspection_data ready_for_review || return
+    export_inspection_data "${1:-ready_for_review}" || return
     if [[ $inspection_type == hardware ]]; then
         write_functest_files "$run_dir/inspection-data.json" "$run_dir/hardware" || return
         ln -s -- ../manifest.json "$run_dir/hardware/manifest.json" || return
