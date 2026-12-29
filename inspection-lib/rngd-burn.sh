@@ -54,6 +54,16 @@ start_rngd_load() {
     rngd_load_pid=$!
 }
 
+rngd_load_recorded() {
+    [[ -s $1 ]] || return 1
+    LC_ALL=C awk '
+        $1~/^[0-9]+s$/ && $2=="left" {
+            for (i=3; i+2<=NF; i+=3)
+                if ($i~/^npu[0-9]+$/ && $(i+2)~/^[0-9]+(\.[0-9]+)?(°C|C)?[[:cntrl:]]?$/) {found=1; exit}
+        }
+        END {exit !found}' "$1"
+}
+
 rngd_temperatures() {
     local idle=$1 load=$2
     printf 'RNGD | 유휴 (°C) | 부하 중 최대 (°C)\n'
@@ -112,11 +122,19 @@ rngd_burn_start() {
 # 버닝 결과를 25_burnin에 붙인다. <run_dir> <부하 종료 코드> <25_burnin을 새로 쓸지 0/1>
 rngd_burn_finish() {
     local run_dir=$1 rc=$2 append_result=$3 work="$1/burnin-rngd" raw=raw/25_rngd_burn.log report status=collected
-    if (( rc )) || [[ -s $work/burn.stderr && ! -s $work/burn.log ]]; then status=error; fi
+    local missing=
+    if rngd_load_recorded "$work/burn.log"; then
+        burn_ran=1
+    else
+        status=error
+        missing='RNGD 부하 진행·온도 기록 미확인'
+    fi
+    if (( rc )); then status=error; fi
     cat "$work/idle.log" "$work/idle.stderr" "$work/burn.log" "$work/burn.stderr" > "$run_dir/$raw" 2>/dev/null || :
     report=$(printf 'Furiosa RNGD 버닝 · 전체 칩 · %s초 · 종료 코드 %s · 수집 상태 %s\n\n%s\n\n%s' \
         "$burn_seconds" "$rc" "$status" "$(rngd_temperatures "$work/idle.log" "$work/burn.log" 2>/dev/null)" \
         "$(cat "$work/burn.stderr" 2>/dev/null | tail -n 5; awk '!/^[[:space:]]*[0-9]+s left/' "$work/burn.log" 2>/dev/null | tail -n 15)")
+    if [[ -n $missing ]]; then report+=$'\n'"$missing"; fi
     if [[ $status == error ]]; then report+=$'\n원본: '"$raw"; fi
     accel_append_burn_result rngd "$status" "$raw" "$report" "$append_result"
 }
@@ -220,11 +238,17 @@ if finish_thermal_guard "$result" "$(timestamp)"; then status=2; fi
 wait "$tail_pid" || :
 active=()
 trap - INT TERM
+missing=
+if ! rngd_load_recorded "$result/burn.log"; then
+    missing='RNGD 부하 진행·온도 기록 미확인'
+    if (( status == 0 )); then status=2; fi
+fi
 {
     printf '버닝 시작 시각: %s\n' "$started_at"
     if is_test_ssd_host "$(hostname)"; then printf '환경: 테스트 SSD (test-ssd)\n'; fi
     printf '\nRNGD %s개 · 요청 시간 %s초 · 종료 코드 %s\n\n' "$chip_count" "$seconds" "$status"
     rngd_temperatures "$result/idle.log" "$result/burn.log"
+    if [[ -n $missing ]]; then printf '%s\n' "$missing"; fi
     if [[ -s $result/thermal-stop.log ]]; then printf '\n'; cat "$result/thermal-stop.log"; fi
 } | format_report_log | align_report_tables | tee -- "$result/summary.log"
 exit "$status"

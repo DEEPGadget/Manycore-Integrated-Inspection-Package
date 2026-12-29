@@ -21,15 +21,21 @@ platform_detect() (
     printf '%s %s %s %s\n' "$ID" "$VERSION_ID" "$arch" "$family"
 )
 
+platform_sensors_package() {
+    case $1 in
+        apt) printf 'lm-sensors\n' ;;
+        dnf) printf 'lm_sensors\n' ;;
+        *) return 2 ;;
+    esac
+}
+
 # Shared user-space tools only; never add drivers, servers or OS setup here.
 platform_inspection_packages() {
     local family=$1 profile=$2 custom_fio=${3:-}
     local -a tools=(nvme-cli smartmontools pciutils usbutils dmidecode ipmitool ethtool lshw sysstat)
-    case "$family" in
-        apt) tools+=(lm-sensors) ;;
-        dnf) tools+=(lm_sensors) ;;
-        *) return 2 ;;
-    esac
+    local sensors
+    sensors=$(platform_sensors_package "$family") || return
+    tools+=("$sensors")
     case "$profile" in
         full|no-disk|cpu-only) tools+=(stress-ng) ;;
         off|gpu-only) ;;
@@ -45,25 +51,48 @@ platform_install_tools() {
     isolated_activate
 }
 
+# Only full inspections need disk and CPU load tools. Driver discovery alone
+# may use host lspci; vendor builds need a root, not the collection suite.
+platform_prepare_install() {
+    case $1 in
+        common|all) platform_install_tools full; return ;;
+        driver) if have lspci; then return 0; fi ;;
+        cuda|nccl|gadget-burn|nccl-tests|burnin) ;;
+        *) return 2 ;;
+    esac
+    isolated_open install || return
+    case $1 in
+        driver|burnin)
+            isolated_ready pciutils >/dev/null || isolated_with_exclusive isolated_refresh pciutils || return
+            isolated_activate ;;
+        *) isolated_with_exclusive isolated_bootstrap ;;
+    esac
+}
+
 # Read-only lookup for status/resume, including machines without host jq.
 platform_use_existing() {
     local held=${isolated_work_fd:-}
+    local -a packages=(jq)
     isolated_open existing || return
-    if ! isolated_probe_tool jq >/dev/null; then
-        if [[ -z $held ]]; then
-            exec {isolated_work_fd}<&- {isolated_base_fd}<&-
-            unset isolated_work_fd isolated_base_fd isolated_family isolated_version
-            isolated_work=
-        fi
-        return 1
+    if [[ ${mode:-} == status ]] && (( EUID != 0 && $# == 0 )); then
+        isolated_status_jq && return 0
+    elif { (( $# == 0 )) || isolated_profile_packages "$1"; } && isolated_ready "${packages[@]}" >/dev/null; then
+        isolated_activate
+        return
     fi
-    isolated_activate
+    if [[ -z $held ]]; then
+        exec {isolated_work_fd}<&- {isolated_base_fd}<&-
+        unset isolated_work_fd isolated_base_fd isolated_family isolated_version
+        isolated_work=
+    fi
+    return 1
 }
 
 platform_cli() {
     local usage='사용 형식: bash run-inspection.sh platform {info|status|init|install|clean|reset} [--burning PROFILE]'
     local action=${1-info}
     if (( $# )); then shift; fi
+    if (( $# == 1 )) && [[ $1 == --help || $1 == -h ]]; then action=--help; fi
     case $action in
         -h|--help) printf '%s\n' "$usage" \
             'info: 지원 환경 확인. status: 설치 없이 패키지·도구 버전 확인 (기본 off).' \

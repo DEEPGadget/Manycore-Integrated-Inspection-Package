@@ -101,12 +101,18 @@ hwp_first() { local f; for f in "$@"; do [[ -e $f ]] && { printf '%s' "$f"; retu
 
 # CPU 온도 센서: "센서<TAB>°C" (lm-sensors의 Tctl·Tdie·Package id N·Core N)
 cpu_sensor_temps() {
-    LC_ALL=C timeout -k 1 4 sensors 2>/dev/null | awk -F: '
+    # 부하 전 저장한 sensors 로그와 실시간 측정에 같은 센서·숫자 판정을 쓴다.
+    if (( $# )); then cat -- "$1"; else LC_ALL=C timeout -k 1 4 sensors 2>/dev/null; fi |
+        awk -F: -v saved="$#" '
         /^(Tctl|Tdie|Package id [0-9]+|Core [0-9]+):/ {
             value=$2
             sub(/^[[:space:]]*\+?/, "", value)
-            if (match(value, /^[0-9]+(\.[0-9]+)?/)) print $1 "\t" substr(value,RSTART,RLENGTH)
-        }'
+            if (match(value, /^[0-9]+(\.[0-9]+)?/)) {
+                print $1 "\t" substr(value,RSTART,RLENGTH)
+                found=1
+            }
+        }
+        END {if (saved && !found) exit 1}'
 }
 
 # CPU 클럭: "평균 최저 최고" MHz (스레드별). x86 커널은 /proc/cpuinfo에 실제 동작 클럭(APERF/MPERF)을 보여 준다.

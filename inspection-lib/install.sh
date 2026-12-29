@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Driver and configuration changes are separate capabilities. No reboot here.
 factory_prepare_new() {
+    allow_host_changes || return 0
     local rc=0 reboot=0 defer_persistence=0
     reboot_reasons=
-    [[ $mode == start && $inspection_type == software && $release_type == new && ${factory_run:-0} == 1 ]] || return 0
     printf '[NEW] 감지된 가속기의 드라이버 확인\n' >&2
     ensure_host_drivers all || rc=$?
     case $rc in
@@ -37,6 +37,13 @@ ensure_vendor_workload() {
     esac
 }
 
+nvidia_pci_count() {
+    local match pci
+    match=$(accel_call nvidia pci_match) && [[ -n $match ]] || return 2
+    pci=$(LC_ALL=C lspci -Dn) || return 2
+    awk "$match {n++} END {print n+0}" <<< "$pci"
+}
+
 install_detected_workloads() {
     local vendor failed=0 count
     while IFS= read -r vendor; do
@@ -44,7 +51,7 @@ install_detected_workloads() {
         printf '[설치] %s 번인 의존성\n' "$vendor" >&2
         ensure_vendor_workload "$vendor" || failed=1
         if [[ $vendor == nvidia && ${1:-} == all ]]; then
-            count=$(LC_ALL=C lspci -Dn | awk '$3~/^10de:/ && $2~/^(0300|0302|0380|1200):$/ {n++} END {print n+0}') || return 2
+            count=$(nvidia_pci_count) || return 2
             if (( count >= 2 )); then ensure_isolated_nccl_tests || failed=1; fi
         fi
     done < <(accel_present)
@@ -53,7 +60,8 @@ install_detected_workloads() {
 
 install_cli() {
     local usage='사용 형식: install [all|common|driver [nvidia|furiosa|tenstorrent]|cuda|nccl|gadget-burn|nccl-tests|burnin] [--version VERSION]'
-    local target=${1:-all} vendor=all version= rc=0 pending=0
+    local target=${1-all} vendor=all version= rc=0 pending=0
+    if (( $# > 1 )) && [[ ${!#} == --help || ${!#} == -h ]]; then target=--help; fi
     case $target in
         --help|-h) printf '%s\n' "$usage" \
             '  all (기본): 감지한 모든 지원 벤더의 누락 드라이버와 검수 도구 준비. 설정·재부팅 없음.' \
@@ -75,16 +83,14 @@ install_cli() {
         [[ $# == 2 && $1 == --version && -n $2 ]] || die "$usage"
         version=$2
         case "$target:$vendor" in
-            driver:nvidia) [[ $version =~ ^[0-9]{3}([.][0-9]+)*(-[a-z-]+)?$ ]] || die "$usage" ;;
-            cuda:*|nccl:*|gadget-burn:*|nccl-tests:*) [[ $version =~ ^[1-9][0-9][.][0-9]+$ ]] || die 'CUDA 호환 버전을 MAJOR.MINOR로 입력하세요.'; cuda=$version ;;
+            driver:nvidia) valid_nvidia_driver_version "$version" || die "$usage" ;;
+            cuda:*|nccl:*|gadget-burn:*|nccl-tests:*) valid_cuda_version "$version" || die 'CUDA 호환 버전을 MAJOR.MINOR로 입력하세요.'; cuda=$version ;;
             *) die "$usage" ;;
         esac
     fi
     (( EUID == 0 )) || die 'sudo로 실행하세요.'
     isolate_packages=1
-    if [[ $target == driver ]] && have lspci; then :; else
-        platform_install_tools full || return 2
-    fi
+    platform_prepare_install "$target" || return 2
     case $target in
         common) return 0 ;;
         cuda) ensure_isolated_cuda "$version"; return ;;

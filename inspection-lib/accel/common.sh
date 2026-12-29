@@ -104,9 +104,9 @@ accel_dash_fields() {
 accel_append_burn_result() {
     local key=$1 status=$2 raw=$3 report=$4 append=$5
     if (( append )); then
-        printf '\n%s\n' "$report" | format_report_log | align_report_tables >> "$run_dir/25_burnin.log"
+        printf '\n%s\n' "$report" | format_report_log | align_report_tables >> "$run_dir/25_burnin.log" || return 2
     else
-        write_result 25_burnin "$status" "$report" "$raw"
+        write_result 25_burnin "$status" "$report" "$raw" || return 2
     fi
     update_manifest --arg key "$key" --arg status "$status" --arg raw "$raw" '
         .items["25_burnin"][$key] = {status:$status, raw:$raw}
@@ -137,7 +137,8 @@ accel_pci_addresses() {
 
 # GT/s → PCIe 세대
 accel_pcie_gen() {
-    case "${1%% *}" in
+    local speed=${1%%GT/s*}
+    case "${speed%% *}" in
         2.5) printf 'Gen1' ;; 5|5.0) printf 'Gen2' ;; 8|8.0) printf 'Gen3' ;; 16|16.0) printf 'Gen4' ;;
         32|32.0) printf 'Gen5' ;; 64|64.0) printf 'Gen6' ;; *) printf '%s' "${1:--}" ;;
     esac
@@ -155,9 +156,7 @@ accel_pcie_link() {
 
 # 버닝 온도 한계: 장치 공통 상한(gpu_temp_limit, 초기검수 70)
 accel_temp_limit() {
-    local limit=${gpu_temp_limit:-85}
-    if (( ${burn_phase_only:-0} )) && (( limit > 70 )); then limit=70; fi
-    printf '%s\n' "$limit"
+    printf '%s\n' "${gpu_temp_limit:-85}"
 }
 
 _accel_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)

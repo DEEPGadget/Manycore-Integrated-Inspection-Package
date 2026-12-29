@@ -6,13 +6,23 @@ package_origin_dir() {
     printf '%s/package-origins/%s\n' "$manycore_build_dir" "$machine"
 }
 
+# Read the complete DB once: a failed single-package query is not evidence
+# that the package is absent. All callers use pipefail.
+installed_package_rows() {
+    local family=${1:-}
+    if [[ -z $family ]]; then
+        if [[ -r /var/lib/dpkg/status ]]; then family=apt; else family=rpm; fi
+    fi
+    case $family in
+        apt) dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\t${Version}\n' |
+            awk -F '\t' '$1=="installed" {print $2 "\t" $3 "\t" $4}' ;;
+        rpm) rpm -qa --qf '%{NAME}\t%{ARCH}\t%{VERSION}-%{RELEASE}\n' ;;
+        *) return 2 ;;
+    esac
+}
+
 installed_package_keys() {
-    if [[ -r /var/lib/dpkg/status ]]; then
-        dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Architecture}\n' |
-            awk -F '\t' '$1=="installed" {print $2 "\t" $3}'
-    else
-        rpm -qa --qf '%{NAME}\t%{ARCH}\n'
-    fi | LC_ALL=C sort -u
+    installed_package_rows | cut -f1,2 | LC_ALL=C sort -u
 }
 
 begin_package_tracking() {

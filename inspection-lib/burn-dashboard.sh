@@ -92,10 +92,10 @@ dash_pcie_lines() {
         IFS=$'\037' read -r pa pg pw pmg pmw < <(accel_pcie_link "$link_addr" | tr '\t' '\037')
         col=$c_g
         below=0
-        [[ $pmg != - && ( $pg != "$pmg" || $pw != "$pmw" ) ]] && below=1
+        [[ ! $pmg =~ ^Gen[1-6]$ || ! $pmw =~ ^x[1-9][0-9]*$ || $pg != "$pmg" || $pw != "$pmw" ]] && below=1
         (( below )) && col=$c_y
         pitem="${pa#0000:} ${col}${pg} ${pw:--}${c0}"
-        (( below )) && pitem+="${c_d}(최대 ${pmg} ${pmw})${c0}"
+        (( below )) && pitem+="${c_d}(최대 ${pmg:--} ${pmw:--})${c0}"
         if (( pcount && pcount % 4 == 0 )); then frame+=("$pline"); pline=; fi
         if [[ -z $pline ]]; then
             if (( pcount )); then pline='        '; else frame+=(''); pline=" ${c_b}PCIe${c0}    "; fi
@@ -138,7 +138,7 @@ burn_dashboard_loop() {
         [[ " $vendors " == *" $link_vendor "* && -n $link_addr ]] && pcie_addrs+=("$link_addr")
     done < <(accel_pci_addresses)
     title='SW 검수 번인'; host=$(hostname)
-    if (( ${burn_phase_only:-0} )); then
+    if (( ${initial_burn:-0} )); then
         title='초기검수 번인'
     elif [[ -n ${serial:-} && $serial != unknown ]]; then
         host=$serial
@@ -161,6 +161,9 @@ burn_dashboard_loop() {
         frame+=(" $(dash_bar "$pct" 46) ${pct}%   종료 온도 · 가속기 ${accel_limit}°C · CPU ${cpu_temp_limit:-105}°C · DIMM ${dimm_temp_limit:-85}°C")
         frame+=("$rule")
         if [[ -n $vendors ]]; then
+            if [[ " $vendors " == *" nvidia "* && ${burn_gpus:-all} != all ]]; then
+                frame+=(" NVIDIA 온도 감시: GPU $burn_gpus · PCIe/BMC 표시는 전체 장치")
+            fi
             dash_accel_lines "$work" "$vendors" "$accel_limit"
             dash_pcie_lines "${pcie_addrs[@]}"
             if ! dash_alive $accel_pids; then frame+=(" ${c_y}가속기 부하 종료${c0}"); fi
@@ -175,7 +178,7 @@ burn_dashboard_loop() {
             else
                 hwp_cpu_note="${c_d}부하 끝${c0}"
             fi
-        elif (( ! ${burn_phase_only:-0} )); then
+        elif (( ! ${initial_burn:-0} )); then
             hwp_cpu_note="${c_d}부하 없음${c0}"
         fi
         if [[ -n $mem_pid ]]; then
@@ -186,12 +189,17 @@ burn_dashboard_loop() {
             else
                 hwp_mem_note="${c_d}시험 끝${c0}"
             fi
-        elif (( ! ${burn_phase_only:-0} )); then
+        elif (( ! ${initial_burn:-0} )); then
             hwp_mem_note="${c_d}부하 생략${c0}"
         fi
         if [[ -n $disk_pid ]]; then
-            if dash_alive "$disk_pid"; then hwp_disk_note="NVMe 부하: fio ${fio_profile:-heat} · ${#nvme_mounts[@]}개"; if fio_profile_read_only; then hwp_disk_note+=" · 읽기 전용"; fi; else hwp_disk_note="${c_d}fio 끝${c0}"; fi
-        elif (( ! ${burn_phase_only:-0} )); then
+            if dash_alive "$disk_pid"; then
+                hwp_disk_note="NVMe 부하: fio ${fio_profile:-heat} · ${#nvme_mounts[@]}개"
+                if (( fio_readonly )); then hwp_disk_note+=" · 읽기 전용"; fi
+            else
+                hwp_disk_note="${c_d}fio 끝${c0}"
+            fi
+        elif (( ! ${initial_burn:-0} )); then
             hwp_disk_note="${c_d}NVMe 부하 없음${c0}"
         fi
         hw_panel_lines
@@ -238,7 +246,8 @@ hw_monitor() {
     accelerators=$(detect_accelerators 2>/dev/null) || accelerators=
     vendors=$(accel_present | tr '\n' ' ')
     vendors=${vendors% }
-    burn_phase_only=0 gpu_temp_limit=${gpu_temp_limit:-85}
+    # 단독 모니터는 장치 전체를 조회하며 커널 모듈을 올리지 않는다.
+    local burn_gpus=all ipmi_read_only=1
     accel_limit=$(accel_temp_limit)
     local link_vendor link_addr
     while IFS=$'\t' read -r link_vendor link_addr; do
@@ -255,7 +264,7 @@ hw_monitor() {
     while :; do
         frame=()
         frame+=("$rule")
-        frame+=(" ${c_c}DEEPGadget HW 모니터${c0} · ${c_b}${host}${c0}   $(date '+%F %T')   ${interval}초 간격")
+        frame+=(" ${c_c}DEEPGadget HW 모니터 (전체 장치)${c0} · ${c_b}${host}${c0}   $(date '+%F %T')   ${interval}초 간격")
         frame+=("$rule")
         if [[ -n $vendors ]]; then
             dash_accel_lines "$state_dir" "$vendors" "$accel_limit"

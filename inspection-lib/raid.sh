@@ -6,7 +6,7 @@ storcli_available() { [[ -f $storcli64_path && -x $storcli64_path ]]; }
 
 raid_view() {
     awk 'tolower($0) ~ /^[[:space:]]*status[[:space:]]*=[[:space:]]*failure/ {failed=1}
-         NF {print} END {if (failed) exit 1}'
+         NF {seen=1; print} END {if (failed || !seen) exit 1}'
 }
 
 raid() {

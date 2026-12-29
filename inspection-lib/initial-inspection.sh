@@ -124,23 +124,24 @@ initial_pcie_summary() {
     [[ -n $addresses ]] || return 1
     awk -F '|' -v wanted="$addresses" '
         function trim(v) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", v); return v}
-        function gen(v) {
-            v=trim(v); sub(/[[:space:]]*GT\/s.*/, "", v)
-            if (v ~ /^[1-6]$/) return "Gen" v
+        function gen(v, is_gen) {
+            v=trim(v)
+            if (is_gen && v ~ /^[1-6]$/) return "Gen" v
+            sub(/[[:space:]]*GT\/s.*/, "", v)
             if (v=="2.5") return "Gen1"; if (v=="5" || v=="5.0") return "Gen2"; if (v=="8" || v=="8.0") return "Gen3"
             if (v=="16" || v=="16.0") return "Gen4"; if (v=="32" || v=="32.0") return "Gen5"; if (v=="64" || v=="64.0") return "Gen6"
-            return (v=="" ? "-" : v)
+            return "-"
         }
-        BEGIN {n=split(wanted, list, "\n"); for (i=1; i<=n; i++) want[list[i]]=1; print "PCI 주소 | 장치 | 현재 | 최대 | 판정"}
-        NF>=8 && trim($1) ~ /^[0-9]+$/ {
-            a=trim($2); sub(/^0000:/,"",a); if (!(a in want) || seen[a]++) next
-            cur=gen($4) " x" trim($6); max=gen($5) " x" trim($7)
-            print a " | " trim($8) " | " cur " | " max " | " (cur==max ? "정상" : "확인 필요"); next
+        function link(speed,width,is_gen) {
+            width=trim(width); sub(/^x/,"",width)
+            return gen(speed,is_gen) " " (width ~ /^[1-9][0-9]*$/ ? "x" width : "-")
         }
+        BEGIN {n=split(wanted, list, "\n"); for (i=1; i<=n; i++) want[tolower(list[i])]=1; print "PCI 주소 | 장치 | 현재 | 최대 | 판정"}
         NF>=7 && trim($2) ~ /^([[:xdigit:]]+:)?[[:xdigit:]]+:[[:xdigit:]]+\.[0-7]$/ {
-            a=trim($2); sub(/^0000:/,"",a); if (!(a in want) || seen[a]++) next
-            cur=gen($3) " " trim($5); max=gen($4) " " trim($6)
-            print a " | " trim($7) " | " cur " | " max " | " (cur==max ? "정상" : "확인 필요")
+            a=tolower(trim($2)); sub(/^0000:/,"",a); if (!(a in want) || seen[a]++) next
+            gpu=(NF>=8 && trim($1) ~ /^[0-9]+$/)
+            cur=link($(3+gpu),$(5+gpu),gpu); max=link($(4+gpu),$(6+gpu),gpu)
+            print a " | " trim($(7+gpu)) " | " cur " | " max " | " (cur==max && cur !~ /-/ ? "정상" : "확인 필요")
         }' "$log"
 }
 
@@ -155,10 +156,13 @@ initial_inspection_usage() {
   --burn-seconds N   버닝 시간 (기본 3600초)
   --idle-seconds N   버닝 후 유휴 온도 수집 60~600초 (기본 60초)
   --no-burn          버닝과 유휴 온도 수집을 생략하고 진단 로그만 수집
+  --no-driver-install  기존 드라이버만 사용 (기본)
   --install-drivers  누락 드라이버 설치 허용 (기본은 기존 드라이버만 사용)
 
   NVIDIA GPU, Furiosa RNGD, Tenstorrent (inspection-lib/accel/ 어댑터)를 PCI에서 자동 감지합니다.
   RNGD와 Tenstorrent는 전체 칩을 시험합니다.
+  GPU 번호를 지정하면 드라이버 설치 전에도 해당 번호의 UUID를 확인할 수 있어야 합니다.
+  옵션은 한 번씩만 지정하고, --no-burn과 부하·유휴 시간은 함께 지정하지 않습니다.
   --install-drivers 지정 시에만 누락된 드라이버를 설치합니다. 설치 후 장치가 잡히지 않으면
   재부팅을 안내하고 종료 코드 3으로 끝납니다. 재부팅 뒤 같은 명령을 다시 실행하세요.
   버닝 시 RNGD rngd-burn, Tenstorrent TT-Burnin이 없으면 자동으로 빌드·설치합니다.
@@ -196,16 +200,36 @@ run_initial_inspection() {
     local -a args=("$@")
     local seconds=3600 idle_seconds=60 profile=gpu-only burn_rc=0 diagnostics_rc=0 burn_status diagnostics_lock
     local selected_gpus=all initial_result_key initial_result_dir accelerators initial_tmp_dir=
-    local nvidia=0 nvidia_serials= inventory_rc=0 install_drivers=0
+    local nvidia_serials= inventory_rc=0 install_drivers=0 option index
+    local -A specified=() seen_gpu=()
+    local -a indices=()
     while (( $# )); do
         case "$1" in
+            --burning|--no-burn) option=burning ;;
+            --install-drivers|--no-driver-install) option=drivers ;;
+            --gpus|--burn-seconds|--idle-seconds) option=${1#--} ;;
             -h|--help) initial_inspection_usage; return 0 ;;
+            *) initial_inspection_usage >&2; return 2 ;;
+        esac
+        if [[ ${specified[$option]:-} ]]; then
+            printf '중복 또는 충돌하는 초기검수 옵션: %s\n' "$1" >&2
+            return 2
+        fi
+        specified[$option]=1
+        case "$1" in
             --gpus)
-                if [[ ${2:-} != all && ! ${2:-} =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]]; then
-                    initial_inspection_usage >&2
-                    return 2
+                selected_gpus=${2:-}
+                selected_gpus=${selected_gpus,,}
+                if [[ $selected_gpus != all ]]; then
+                    if [[ ! $selected_gpus =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]]; then
+                        initial_inspection_usage >&2; return 2
+                    fi
+                    IFS=, read -ra indices <<< "$selected_gpus"
+                    for index in "${indices[@]}"; do
+                        if [[ ${seen_gpu[$index]:-} ]]; then printf 'GPU %s번이 중복 지정되었습니다.\n' "$index" >&2; return 2; fi
+                        seen_gpu[$index]=1
+                    done
                 fi
-                selected_gpus=$2
                 shift ;;
             --burn-seconds)
                 if [[ ! ${2:-} =~ ^[1-9][0-9]{0,7}$ ]]; then initial_inspection_usage >&2; return 2; fi
@@ -219,8 +243,10 @@ run_initial_inspection() {
                 idle_seconds=$2
                 shift ;;
             --burning)
-                case "${2:-}" in
-                    gpu-only|off) profile=$2 ;;
+                profile=${2:-}
+                profile=${profile,,}
+                case "$profile" in
+                    gpu-only|off) ;;
                     *) printf '초기 검수의 --burning은 gpu-only 또는 off만 지원합니다.\n' >&2; return 2 ;;
                 esac
                 shift ;;
@@ -231,11 +257,19 @@ run_initial_inspection() {
         esac
         shift
     done
+    if [[ $profile == off && ( ${specified[burn-seconds]:-} || ${specified[idle-seconds]:-} ) ]]; then
+        printf '버닝을 생략할 때는 버닝·유휴 시간을 지정할 수 없습니다.\n' >&2
+        return 2
+    fi
     if (( EUID != 0 )); then exec sudo -- bash "$script_dir/run-inspection.sh" initial "${args[@]}"; fi
     accelerators=$(detect_accelerators) || return
-    if (( install_drivers )); then ensure_host_drivers all || return; fi
+    if (( install_drivers )); then
+        if [[ $selected_gpus != all ]]; then
+            has_accelerator nvidia && requested_gpu_uuids "$selected_gpus" >/dev/null || return 2
+        fi
+        ensure_host_drivers all || return
+    fi
     if has_accelerator nvidia; then
-        nvidia=1
         nvidia_serials=$(initial_nvidia_serials "$selected_gpus") || return
     elif [[ $selected_gpus != all ]]; then
         printf -- '--gpus 번호는 NVIDIA 장치에서만 사용할 수 있습니다.\n' >&2
@@ -256,7 +290,7 @@ run_initial_inspection() {
         burn_status=생략
     else
         trap ':' INT
-        MANYCORE_INITIAL_BURN=1 bash "$script_dir/inspection-lib/stress-tests.sh" --burning "$profile" --gpu-temp-limit 70 \
+        MANYCORE_INITIAL_BURN=1 bash "$script_dir/inspection-lib/stress-tests.sh" --burning "$profile" \
             --gpus "$selected_gpus" --burn-seconds "$seconds" --idle-seconds "$idle_seconds" --sn "$initial_result_key" \
             --output "$initial_result_dir" || burn_rc=$?
         trap - INT
@@ -275,7 +309,7 @@ run_initial_inspection() {
     pcie_log=$(find "$initial_result_dir" -path '*/raw/*' -name 12_pcie.log -newer "$initial_result_dir/serial.txt" 2>/dev/null | grep -v '/raw/raw/' | head -n 1) || :
     if [[ -n $pcie_log ]] && pcie_summary=$(initial_pcie_summary "$pcie_log") && [[ $(wc -l <<< "$pcie_summary") -gt 1 ]]; then
         printf '%s\n' "$pcie_summary" | format_report_log | align_report_tables | as_manycore_operator tee -- "$initial_result_dir/pcie-link.txt" >/dev/null || :
-        printf '\nPCIe 링크 (버닝 중 측정)\n' >&2
+        printf '\nPCIe 링크 (전체 가속기 · 버닝 중 측정)\n' >&2
         cat -- "$initial_result_dir/pcie-link.txt" >&2 || :
     elif [[ $profile != off ]]; then
         printf '\nPCIe 링크: 버닝 중 측정 결과 없음\n' >&2

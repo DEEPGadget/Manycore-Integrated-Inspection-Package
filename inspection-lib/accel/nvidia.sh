@@ -5,11 +5,14 @@ accel_nvidia_label() { printf 'NVIDIA\n'; }
 accel_nvidia_thermal_source() { printf 'GPU\n'; }
 accel_nvidia_pci_match() { printf '%s\n' '$3 ~ /^10de:/ && $2 ~ /^(0300|0302|0380|1200):$/'; }
 
-accel_nvidia_driver_ready() {
+accel_nvidia_devices() {
     local devices
     devices=$(LC_ALL=C timeout -k 2 15 nvidia-smi -L 2>/dev/null) || return 1
-    grep -Eq '^GPU [0-9]+:' <<< "$devices"
+    grep -Eq '^GPU [0-9]+:' <<< "$devices" || return 1
+    printf '%s\n' "$devices"
 }
+
+accel_nvidia_driver_ready() { accel_nvidia_devices >/dev/null; }
 
 # <mode>: full = 드라이버·CUDA·NCCL(검수 설치 기본), burn = 드라이버·CUDA(버닝용, NCCL 제외), driver = 드라이버만
 # 뒤 인자가 있으면(setup-inspection의 --no-cuda, 버전 등) 그대로 넘긴다.
@@ -53,20 +56,18 @@ accel_nvidia_prepare_burn_tool() {
     accel_nvidia_burn_tool_ready
 }
 
-accel_nvidia_temps() {
-    LC_ALL=C timeout -k 1 4 nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits 2>/dev/null |
+# 유휴·부하 감시에 같은 인덱스 필터를 적용한다. 결과: 칩<TAB>°C<TAB>사용률(선택)
+accel_nvidia_temperature_rows() {
+    local fields=$1
+    LC_ALL=C timeout -k 1 4 nvidia-smi --query-gpu="$fields" --format=csv,noheader,nounits 2>/dev/null |
         awk -F, -v selection="${burn_gpus:-all}" '
-            BEGIN {n=split(selection,ids,","); for(i=1;i<=n;i++) selected[ids[i]]=1}
             {for(i=1;i<=NF;i++) gsub(/[[:space:]]/,"",$i)}
-            (selection=="all" || ($1 in selected)) && $2 ~ /^[0-9]+(\.[0-9]+)?$/ {print "GPU " $1 "\t" $2 "\t"}'
+            $1 ~ /^[0-9]+$/ && (selection=="all" || index("," selection ",", "," $1 ",")) &&
+                $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {print "GPU " $1 "\t" $2 "\t" ($3 ~ /^[0-9]+(\.[0-9]+)?$/ ? $3 : "")}'
 }
 
-# 유휴 온도용: 칩<TAB>°C<TAB>사용률
-accel_nvidia_idle_fields() {
-    LC_ALL=C timeout -k 1 4 nvidia-smi --query-gpu=index,temperature.gpu,utilization.gpu --format=csv,noheader,nounits 2>/dev/null |
-        awk -F, '{for(i=1;i<=NF;i++) gsub(/[[:space:]]/,"",$i)}
-            $1 ~ /^[0-9]+$/ && $2 ~ /^-?[0-9]+(\.[0-9]+)?$/ {print "GPU " $1 "\t" $2 "\t" ($3 ~ /^[0-9]+(\.[0-9]+)?$/ ? $3 : "")}'
-}
+accel_nvidia_temps() { accel_nvidia_temperature_rows index,temperature.gpu; }
+accel_nvidia_idle_fields() { accel_nvidia_temperature_rows index,temperature.gpu,utilization.gpu; }
 
 accel_nvidia_inventory() {
     LC_ALL=C timeout -k 2 15 nvidia-smi --query-gpu=index,serial --format=csv,noheader,nounits 2>/dev/null |

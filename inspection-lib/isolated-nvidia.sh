@@ -2,10 +2,12 @@
 # Sourced after platform.sh, isolated-tools.sh and nccl.sh. Never run a host installer.
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     case ${1:-} in
-        cuda|nccl|gadget-burn|nccl-tests) exec bash "$(dirname -- "$0")/../run-inspection.sh" install "$@" ;;
+        cuda|nccl|gadget-burn|nccl-tests|--help|-h) exec bash "$(dirname -- "$0")/../run-inspection.sh" install "$@" ;;
         *) printf '사용 형식: %s {cuda|nccl|gadget-burn|nccl-tests} [--version X.Y]\n' "$0" >&2; exit 2 ;;
     esac
 fi
+
+valid_cuda_version() { [[ $1 =~ ^[1-9][0-9][.](0|[1-9][0-9]?)$ ]]; }
 
 _nv_error() { printf 'NVIDIA 격리 준비 실패: %s\n' "$*" >&2; return 1; }
 
@@ -45,9 +47,10 @@ _nv_repository() {
 
 _nv_prepare_cuda() {
     local version=${1:-${cuda:-12.9}} root="${isolated_work:-}/root" toolkit tag identity
-    [[ $version =~ ^[1-9][0-9]\.[0-9]+$ ]] || { _nv_error "CUDA 버전은 X.Y 형식이어야 합니다: $version"; return 2; }
+    valid_cuda_version "$version" || { _nv_error "CUDA 버전은 X.Y 형식이어야 합니다: $version"; return 2; }
     [[ -n ${script_dir:-} && $root == "$script_dir/.tmp/isolated-root/"*/root && -d $root &&
         $(realpath -e -- "$root") == "$root" ]] || { _nv_error '격리 루트를 확인하세요.'; return 1; }
+    isolated_recover_pending || return
     toolkit=/usr/local/cuda-$version
     tag=${version/./-}
     local target=$root$toolkit/targets/x86_64-linux attempt
@@ -78,9 +81,21 @@ _nv_prepare_cuda() {
     cuda=$version
 }
 
+valid_nccl_pair() { [[ $1 =~ ^[0-9][0-9.+:~-]*\+cuda[0-9]+\.[0-9]+$ ]]; }
+
 _nv_installed_nccl() {
     _nv_chroot dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' libnccl2 libnccl-dev |
         awk '$1=="installed" {print $2,$3}' | nccl_package_match "$cuda" libnccl2 libnccl-dev
+}
+
+_nv_install_nccl_pair() {
+    local pair=$1 pending=$isolated_work/pending
+    shift
+    isolated_recover_pending || return
+    isolated_dir "$pending" install || return
+    _nv_chroot apt-get install -y --no-install-recommends --no-remove "$@" || return
+    [[ $(_nv_installed_nccl) == "$pair" ]] || return 1
+    rmdir -- "$pending"
 }
 
 _nv_prepare_nccl() {
@@ -93,8 +108,8 @@ _nv_prepare_nccl() {
         [[ -n $pair ]] || { _nv_error "CUDA $cuda 용 NCCL 런타임·개발 패키지 쌍 없음"; return 1; }
         # The common package helper takes bare names only. Pin both packages in
         # one chroot transaction; an existing pair may target another toolkit.
-        [[ $pair =~ ^[0-9][0-9.+:~-]*\+cuda[0-9]+\.[0-9]+$ ]] || { _nv_error "NCCL 버전 확인 실패: $pair"; return 1; }
-        _nv_chroot apt-get install -y --no-install-recommends --allow-downgrades \
+        valid_nccl_pair "$pair" || { _nv_error "NCCL 버전 확인 실패: $pair"; return 1; }
+        _nv_install_nccl_pair "$pair" --allow-downgrades \
             "libnccl2=$pair" "libnccl-dev=$pair" || return
     fi
     local usr=$isolated_work/root/usr attempt
@@ -110,7 +125,7 @@ _nv_prepare_nccl() {
             repair+=("libnccl-dev=$pair")
         (( ${#repair[@]} )) || break
         if (( attempt == 2 )); then _nv_error "NCCL $pair 설치 확인 실패"; return 1; fi
-        _nv_chroot apt-get install -y --no-install-recommends --reinstall "${repair[@]}" || return
+        _nv_install_nccl_pair "$pair" --reinstall "${repair[@]}" || return
     done
     _nv_nccl_version=$pair
 }
@@ -171,17 +186,46 @@ _nv_wrapper() {
 
 _nv_gadget_revision=261e4c973179bf510c0c205647a0d77b0c630935
 
+_nv_wrapper_ready() {
+    local binary=$1 wrapper=$2 driver expected
+    [[ -f $binary && -x $binary && -f $wrapper && -x $wrapper ]] && isolated_safe "$wrapper" || return 1
+    driver=$(_nv_host_driver) && expected=$(_nv_wrapper_text "$binary" "$wrapper" "$driver") &&
+        [[ $(<"$wrapper") == "$expected" ]]
+}
+
+_nv_existing_nccl() {
+    local pair cuda=${cuda:-} binary
+    isolated_cache_available || return 1
+    pair=$(isolated_package_version libnccl2) || return 1
+    valid_nccl_pair "$pair" || return 1
+    cuda=${cuda:-${pair##*+cuda}}
+    [[ $pair == *"+cuda$cuda" ]] || return 1
+    valid_cuda_version "$cuda" && [[ $(_nv_installed_nccl) == "$pair" ]] || return 1
+    binary=$isolated_work/root/opt/nccl-tests-$pair-$nccl_tests_revision/build/all_reduce_perf
+    _nv_wrapper_ready "$binary" "$isolated_work/bin/all_reduce_perf"
+}
+
+existing_nccl_executable() {
+    local executable
+    if _nv_existing_nccl; then
+        executable=$isolated_work/bin/all_reduce_perf
+    else
+        executable=$(find_cached_nccl) || return 1
+    fi
+    [[ -f $executable && -x $executable ]] || return 1
+    printf '%s\n' "$executable"
+}
+
 # Revalidate the published wrapper without rebuilding or executing the workload.
 _nv_existing_gadget() {
-    local requested=${cuda:-} cuda binary driver expected wrapper=$isolated_work/bin/gadget_burn
-    isolated_cache_available && [[ -f $wrapper && -x $wrapper ]] && isolated_safe "$wrapper" || return 1
+    local requested=${cuda:-} cuda binary wrapper=$isolated_work/bin/gadget_burn
+    isolated_cache_available || return 1
     for binary in "$isolated_work/root/opt/gadget-burn-"*"-$_nv_gadget_revision/gadget_burn"; do
         [[ -f $binary && -x $binary ]] || continue
         cuda=${binary#"$isolated_work/root/opt/gadget-burn-"}
         cuda=${cuda%"-$_nv_gadget_revision/gadget_burn"}
         [[ $cuda =~ ^[1-9][0-9]\.[0-9]+$ && ${requested:-$cuda} == "$cuda" ]] || continue
-        driver=$(_nv_host_driver) && expected=$(_nv_wrapper_text "$binary" "$wrapper" "$driver") &&
-            [[ $(<"$wrapper") == "$expected" ]] && return 0
+        _nv_wrapper_ready "$binary" "$wrapper" && return 0
     done
     return 1
 }

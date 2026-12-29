@@ -222,7 +222,7 @@ _config_run() {
 
 apply_inspection_config() {
     config_reboot_reasons=()
-    [[ ${mode:-} == start && ${factory_run:-0} == 1 && ${inspection_type:-} == software && ${release_type:-} == new ]] || return 0
+    allow_host_changes || return 0
     [[ ${accelerators+x} ]] || return 2
     _config_run apply all "$accelerators"
 }

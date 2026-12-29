@@ -12,14 +12,15 @@ usage() {
     printf 'Detects PCI accelerators and installs matching drivers and storage tools, then clones inspection projects.\n'
     printf 'Use --install-docker to install Docker and, on NVIDIA systems, the NVIDIA Container Toolkit.\n'
     printf 'Use --no-cuda to install only the NVIDIA driver (no CUDA Toolkit, no NCCL), or --no-nccl to skip NCCL.\n'
+    printf 'Reboots are manual. Exit 3 means reboot required; no inspection checkpoint is created.\n'
     printf 'Logs are saved under the checkout’s logs/ directory by default.\n'
 }
 
-reboot_after_setup=1 install_docker=0
+install_docker=0
 nvidia_flags=()
 while (( $# )); do
     case "$1" in
-        --no-reboot) reboot_after_setup=0 ;;
+        --no-reboot) : ;; # Compatibility: reboots are always manual.
         --install-docker) install_docker=1 ;;
         --no-cuda|--no-nccl) nvidia_flags+=("$1") ;;
         --help|-h) usage; exit 0 ;;
@@ -171,7 +172,8 @@ fi
 
 if (( ! ${#reboot_reasons[@]} )); then
     if has_accelerator nvidia; then
-        run_stage '[9/9] Applying NVIDIA runtime settings' systemctl start manycore-disable-gpu-acs.service nvidia-pm.service
+        run_stage '[9/9] Applying GPU ACS settings' systemctl start manycore-disable-gpu-acs.service
+        run_stage '[9/9] Applying NVIDIA persistence' systemctl restart nvidia-pm.service
     fi
     printf '[9/9] Setup complete. Reboot is not required.\nINSPECTION_REBOOT_REQUIRED=0\n' |
         as_manycore_operator tee -a -- "$log_file"
@@ -179,8 +181,5 @@ if (( ! ${#reboot_reasons[@]} )); then
 fi
 printf '재부팅 필요 · %s\n' "${reboot_reasons[*]}" | as_manycore_operator tee -a -- "$log_file"
 printf 'INSPECTION_REBOOT_REQUIRED=1\n' | as_manycore_operator tee -a -- "$log_file"
-if (( reboot_after_setup )); then
-    run_stage '[9/9] Rebooting after successful installation.' systemctl reboot
-else
-    printf '\n[9/9] Setup complete. Reboot skipped (--no-reboot).\n' | as_manycore_operator tee -a -- "$log_file"
-fi
+printf '[9/9] Setup complete. Reboot manually before inspection.\n' | as_manycore_operator tee -a -- "$log_file"
+exit 3

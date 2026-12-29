@@ -64,7 +64,7 @@ The **inspection type** specifies what to check. The **release type** describes 
 | Inspection type | What it does |
 | --- | --- |
 | `hardware` | Records the parts and their identifiers for comparison with the order. It skips driver installation and load tests. |
-| `software` | Records the operating environment and runs the selected tests. For a new release, it also prepares the environment unless you skip installation explicitly. |
+| `software` | Records the operating environment and runs the selected tests. Only a NEW software `run` may provision missing host drivers and apply approved settings. |
 
 | Release type | When to use it | Software inspection defaults |
 | --- | --- | --- |
@@ -74,6 +74,8 @@ The **inspection type** specifies what to check. The **release type** describes 
 | `other` | A case outside the categories above | Use the existing environment and run `no-disk` burn-in. |
 
 `--type` and `--release` are aliases for `--inspection-type` and `--release-type`. For `run` and `start`, a hostname containing `test-ssd` defaults to hardware unless you explicitly select software. **`run` requires a release type.** Compatibility `start` defaults to `new` for load selection only, without the automatic host setup of `run --release new`.
+
+The release picks the **default** profile. It cannot override an explicit choice. For example, `burn cpu --release add` and `burn --burning cpu-only --release-type add` both run CPU and RAM only. A missing or empty value, conflicting values for the same option (including aliases), duplicate GPU numbers or a load request for a hardware inspection stops the command before installation. An explicit `--os-context` is preserved on resume.
 
 ## Run a complete inspection
 
@@ -105,7 +107,7 @@ sudo ./run-inspection.sh burn gpu --sn SN001 --burn-seconds 60
 sudo ./run-inspection.sh config show
 ```
 
-`install` accepts one target at a time. With no target it selects `all`. `install driver` handles all detected supported vendors sequentially. Use `install driver nvidia` to narrow that scope. If installation returns `3`, reboot manually and repeat the **install command**, not `resume`.
+`install` accepts one target at a time. With no target it selects `all`; an explicitly empty target is an error. `install driver` handles all detected supported vendors sequentially. Use `install driver nvidia` to narrow that scope. If installation returns `3`, reboot manually and repeat the **install command**, not `resume`.
 
 | Command suffix | What it prepares |
 | --- | --- |
@@ -134,6 +136,8 @@ sudo ./run-inspection.sh run --sn SN001 --type software --release rma
 Both commands keep host drivers and settings, prepare isolated inspection tools and default to `no-disk`. They still inventory the drives. The default skips NVMe load testing.
 
 ### Reboot and continue when prompted
+
+The checkpoint binds explicitly selected GPU numbers to their UUIDs. Numbered selection therefore requires a working NVIDIA query **before** any automatic host change. If discovery is unavailable, prepare the missing driver separately rather than guessing the numbering. For `full`, the checkpoint also binds the selected fio profile contents, not just its path. Restore the original GPU selection and profile before continuing. Older checkpoints without the necessary identity information cannot authorize that workload; keep their evidence and use a separate output directory for a fresh inspection.
 
 If the run prints `awaiting_reboot` or exits with code `3`, note the displayed manifest path. Reboot manually, reconnect, and run `sudo ./run-inspection.sh resume` or repeat the same `run` command with the same S/N, result location and trial options. A changed profile, time limit or disk policy is not authorization to resume. Compatibility `start` cannot resume a NEW inspection. If there are multiple pending runs, specify the manifest. No systemd resume service runs in the background. The tool continues in the saved run directory. If you need to select the run by its manifest path, use the following command with the path printed by the tool.
 
@@ -198,24 +202,27 @@ Add `--burning PROFILE` to select a profile explicitly.
 | --- | --- |
 | `--burn-seconds N` | Duration of the load. The default is 3,600 seconds. For a short trial, set `--burn-seconds 30`. |
 | `--idle-seconds N` | Time to sample temperatures after burn-in. The default is 60 seconds. Use 60 to 600 seconds, or `0` to skip this stage for the integrated or standalone burn-in. |
-| `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. Furiosa RNGD and Tenstorrent tests use all detected chips. |
-| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 85 and the allowed range is 1 to 95. |
+| `--gpus 0,2` | Select NVIDIA GPU numbers for burn-in and NCCL. The default is `all`. A numbered selection requires NVIDIA hardware. Furiosa RNGD and Tenstorrent tests use all detected chips. |
+| `--gpu-temp-limit N` | Accelerator (NVIDIA, RNGD, Tenstorrent) burn-in stop temperature in °C. The default is 85 and the allowed range is 1 to 95, including standalone `burn`. The selected NVIDIA GPUs must report idle temperatures below this limit before load starts. Only `initial` fixes the threshold at 70°C. |
 | `--cpu-temp-limit N` | CPU burn-in stop temperature in °C. The default is 105 and the allowed range is 1 to 105. |
 | `--dimm-temp-limit N` | DIMM (RAM) burn-in stop temperature in °C, read from the BMC. The default is 85 and the allowed range is 1 to 95. |
 | `--memory-mib N` | Amount of memory to allocate to the RAM test, in MiB. The default is automatic and adjusts to available memory. |
 | `--fio-profile NAME\|FILE` | NVMe load profile for `full`: `heat` (default), `mixed`, `light`, `readonly`, or a custom `.fio` file. The read-only path uses `fio --readonly` and can read raw NVMe devices, including the root and mounted disks, without scratch files. See [fio profiles](fio-profiles/). |
 | `--fio FILE` | fio binary to use. The default is `fio` on `PATH`. |
+| `--burnin FILE` | Custom NVIDIA launcher. It must support `--no-cpu` even for `full` and `no-disk`. The inspection tool starts and verifies CPU and RAM workers itself, once per load. |
 | `--no-nccl` / `--no-cuda` | Skip installing NCCL, or CUDA and NCCL. With either option, NCCL is skipped unless you explicitly supply a test executable with `--nccl FILE`. |
 
 NCCL checks data transfer between at least two selected NVIDIA GPUs. Hardware inspections, `cpu-only`, standalone `burn` and `initial` skip NCCL. `--burning off` alone does **not** suppress it in software `run`. Large selections are grouped by topology; consult `28_nccl.log` for actual groups, exclusions and fallback decisions.
 
-With a write-capable `full` profile on a new release, the root NVMe may be tested via a temporary file under `/tmp` or `/.sw-inspect-fio.*` with at least 2 GiB free. `heat` and `mixed` target 20% of free space (1–64 GiB). Unmounted raw targets are read only. `--scratch DIR` restricts other writable mount points. The built-in `readonly` profile uses raw reads, including the root NVMe, with `fio --readonly` and no scratch files.
+Before the NCCL test, all selected GPUs must report temperatures below `--gpu-temp-limit`. This check applies even to standalone `nccl` and `--burning off`. Missing readings, failed queries and temperatures at or above the limit prevent communication load. An NCCL error does not change the result of an earlier successful burn-in. A thermal stop during burn-in blocks subsequent communication tests.
+
+With a write-capable `full` profile on a new release, the root NVMe may be tested via a temporary file under `/tmp` or `/.sw-inspect-fio.*` with at least 2 GiB free. `heat` and `mixed` target 20% of free space (1–64 GiB). Unmounted raw targets are read only. `--scratch DIR` restricts other writable mount points. The built-in `readonly` profile uses raw reads, including the root NVMe, with `fio --readonly` and no scratch files. A successful query with no eligible target is a skip. A failed NVMe target query blocks the workload.
 
 ## Run an accelerator-only check
 
 The `initial` command detects NVIDIA, Furiosa RNGD, and Tenstorrent. By default it runs one hour of accelerator load and then collects idle temperatures for 60 seconds. It uses fixed stop thresholds of **70°C for accelerators, 105°C for the CPU, and 85°C for DIMMs**. The temperature override options above are not supported by `initial`.
 
-`initial` uses existing drivers. Pass `--install-drivers` only to explicitly allow missing driver installation. `--no-burn` skips the burn-in tools.
+`initial` uses existing drivers. Pass `--install-drivers` only to explicitly allow missing driver installation. `--no-burn` skips the burn-in tools; do not combine it with load or cooldown times. Specify each initial-inspection option only once.
 
 All detected accelerators run their load at the same time on one in-place dashboard. While the load runs, the PCIe link of each accelerator is measured; the generation and width are printed at the end and saved as `pcie-link.txt` (`확인 필요` when below the device maximum). If the device is still unavailable after the install, the command asks for a reboot and exits with code 3; run the same command again after rebooting.
 
@@ -236,7 +243,7 @@ sudo bash run-inspection.sh collect --case-id SN001-review --sn SN001 \
   --inspection-type software --os-context shipping
 ```
 
-Use `--os-context shipping` for the shipping OS, `test-ssd` for a test SSD, `test` for a test environment, or `unknown` when the context is unknown. To run tests in this mode, add `--run-tests` and select the desired burn-in profile.
+Use `--os-context shipping` for the shipping OS, `test-ssd` for a test SSD, `test` for a test environment, or `unknown` when the context is unknown. To run tests in this mode, add `--run-tests` and select the desired burn-in profile. A non-`off` profile without `--run-tests` is rejected rather than silently ignored.
 
 ## Find and review the results
 
@@ -272,6 +279,8 @@ ls -lh result/inspection_SN001/software/attachments/
 | Component serial inventory | `35_component_serials.log` — system and component inventory, with serials where available. Expansion cards are listed by PCI address and model. |
 
 Compare the reports against the expected parts and settings. Execution logs and exported inspection logs use `0664`; result directory permissions still control access. Capture the required BIOS or management interface screens for settings that only appear there. Review diagnostic archives before sharing them because they can contain hostnames, network details, usernames, or package information.
+
+For a prepared workload, `manifest.json` lists applicable item IDs in `required_tests`. `items["25_burnin"].started` means there is evidence of load on at least one component. It does not prove that every device ran or that the burn-in passed. For example, CPU and memory workers must produce activity records; a successful process exit alone is not sufficient. A missing, cancelled or failed required result causes `tests_failed` (exit `2`). An intentionally excluded test is not a failure. For example, `--burning off --no-nccl` requests neither workload and does not require working accelerator drivers for the tests. This does not disable NEW host setup or resume checks.
 
 The stage `ready_for_review` means the reports are available. The individual item statuses and your evidence review determine whether the inspection passes. To list items that reported an error or were skipped, run the following command.
 

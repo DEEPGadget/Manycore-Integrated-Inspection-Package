@@ -8,6 +8,8 @@ fi
 declare -F detect_accelerators >/dev/null || source "$(dirname -- "${BASH_SOURCE[0]}")/accelerators.sh"
 declare -F platform_detect >/dev/null || source "$(dirname -- "${BASH_SOURCE[0]}")/platform.sh"
 
+valid_nvidia_driver_version() { [[ $1 =~ ^[0-9]{3}([.][0-9]+[.][0-9]+)?(-(open|dkms|server(-open)?))?$ ]]; }
+
 _host_driver_ready() {
     local info
     case $1 in
@@ -102,7 +104,7 @@ ensure_host_drivers() {
     fi
     if [[ -n $version && $version != latest ]]; then
         if (( ${#selected[@]} != 1 )) || [[ ! $version =~ ^[0-9][a-zA-Z0-9.+:~-]*$ ]] ||
-            [[ ${selected[0]} == nvidia && ! $version =~ ^[0-9]{3}([.][0-9]+[.][0-9]+)?(-(open|dkms|server(-open)?))?$ ]]; then
+            { [[ ${selected[0]} == nvidia ]] && ! valid_nvidia_driver_version "$version"; }; then
             printf '단일 대상과 올바른 드라이버 버전을 지정하세요: %s\n' "$version" >&2
             return 2
         fi

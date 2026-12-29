@@ -143,18 +143,10 @@ read_mapping() {
     done < "$mapping"
 }
 
-is_installed() {
-    if [[ $target_family == apt ]]; then
-        [[ $(dpkg-query -W -f='${db:Status-Status}' -- "$1" 2>/dev/null || :) == installed ]]
-    else
-        rpm -q -- "$1" >/dev/null 2>&1
-    fi
-}
-
 build_plan() {
     local source_family label src release name version arch reason extra target status
     local native_arch foreign_arches= package query
-    declare -A name_map=() available=()
+    declare -A name_map=() available=() installed=()
     local -a candidates=()
     read_mapping
     IFS=$'\t' read -r label source_family src release < "$inventory" || die 'Cannot read inventory.'
@@ -167,6 +159,16 @@ build_plan() {
     elif ! command -v dnf >/dev/null; then
         die 'This RPM target needs dnf.'
     fi
+    source "$(dirname -- "${BASH_SOURCE[0]}")/inspection-lib/package-origins.sh"
+    installed_package_rows "$target_family" > "$temp/installed" && [[ -s $temp/installed ]] ||
+        die 'Unable to read the target package database.'
+    while IFS=$'\t' read -r package arch version; do
+        [[ -n $package && -n $arch && -n $version ]] || die 'Malformed target package record.'
+        if [[ $target_family == apt && $arch != all && $arch != "$native_arch" ]]; then
+            package+=":$arch"
+        fi
+        installed[$package]=1
+    done < "$temp/installed"
     : > "$temp/plan"
     while IFS=$'\t' read -r name version arch reason extra || [[ -n $name ]]; do
         version=${version%$'\r'}; reason=${reason%$'\r'}
@@ -193,7 +195,7 @@ build_plan() {
             fi
         fi
         if [[ -z $status ]]; then
-            if is_installed "$target"; then status=installed; else candidates+=("$target"); status=candidate; fi
+            if [[ ${installed[$target]:-} ]]; then status=installed; else candidates+=("$target"); status=candidate; fi
         fi
         printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$version" "$arch" "${target:--}" "$status" >> "$temp/plan"
     done < <(tail -n +3 "$inventory")

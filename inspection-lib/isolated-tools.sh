@@ -180,13 +180,46 @@ isolated_with_exclusive() {
     return "$rc"
 }
 
+isolated_base_marker() {
+    local marker=$isolated_work/root/.base-ready
+    [[ -d $marker ]] && isolated_safe "$marker"
+}
+
+isolated_base_ready() {
+    local root=$isolated_work/root
+    case $isolated_family in
+        apt) isolated_base_marker &&
+            chroot "$root" dpkg-query --version >/dev/null && chroot "$root" apt-get --version >/dev/null ;;
+        dnf) isolated_package_version bash >/dev/null && isolated_package_version coreutils >/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+
 # Readers must keep the shared lease and never use a half-installed root.
-isolated_cache_available() {
+isolated_cache_idle() {
     [[ -n ${isolated_work_fd:-} && -n ${isolated_work:-} && -d $isolated_work/root &&
         ! -e $isolated_work/pending && ! -L $isolated_work/pending ]]
 }
 
+isolated_cache_available() {
+    isolated_cache_idle && isolated_base_ready
+}
+
+# Only status needs jq without privileged APT queries. DNF has no base marker.
+isolated_status_jq() {
+    isolated_cache_idle || return 1
+    case $isolated_family in
+        apt) isolated_base_marker || return 1 ;;
+        dnf) isolated_base_ready || return 1 ;;
+        *) return 1 ;;
+    esac
+    isolated_probe_tool jq >/dev/null || return 1
+    # Keep other tools off PATH; status runs in this Bash process and its subshells.
+    hash -p "$isolated_work/bin/jq" jq
+}
+
 isolated_activate() {
+    isolated_cache_available && [[ -d $isolated_work/bin ]] || return 2
     if [[ ${PATH%%:*} != "$isolated_work/bin" ]]; then export PATH="$isolated_work/bin:$PATH"; fi
     export MANYCORE_ISOLATED_PACKAGES=1
 }
@@ -211,19 +244,27 @@ isolated_dnf() {
         --setopt=gpgcheck=1 --setopt=install_weak_deps=False "$@"
 }
 
-isolated_packages_write() (
-    local root="$isolated_work/root" pending="$isolated_work/pending" pkg operation=$1
-    local -a missing=() flags=()
-    shift
-    umask 022
-    export DEBIAN_FRONTEND=noninteractive
+# Only a writer may recover an interrupted package transaction.
+isolated_recover_pending() {
+    local root=$isolated_work/root pending=$isolated_work/pending
+    local -x DEBIAN_FRONTEND=noninteractive
     if [[ -e $pending || -L $pending ]]; then
         isolated_dir "$pending" existing || return 2
         if [[ $isolated_family == apt ]]; then
             chroot "$root" dpkg --configure -a ||
                 chroot "$root" apt-get -f install --no-remove -y -qq --no-install-recommends || return
         fi
+        rmdir -- "$pending" || return
     fi
+}
+
+isolated_packages_write() (
+    local root="$isolated_work/root" pending="$isolated_work/pending" pkg operation=$1
+    local -a missing=() flags=()
+    shift
+    umask 022
+    export DEBIAN_FRONTEND=noninteractive
+    isolated_recover_pending || return
     for pkg in "$@"; do
         if [[ $operation == reinstall ]] || ! isolated_package_version "$pkg" >/dev/null; then
             missing+=("$pkg")
@@ -270,9 +311,9 @@ isolated_bootstrap() (
         return
     fi
     if [[ -d $root ]]; then
-        if [[ -d $root/.base-ready ]] && isolated_safe "$root/.base-ready" &&
-            chroot "$root" dpkg-query --version >/dev/null && chroot "$root" apt-get --version >/dev/null; then
-            return 0
+        if isolated_base_ready; then
+            isolated_recover_pending
+            return
         fi
         # Never overlay a partially extracted tree, or remove it automatically.
         previous=$(mktemp -d -- "$isolated_work/incomplete.XXXXXXXX") || return
@@ -281,7 +322,8 @@ isolated_bootstrap() (
     fi
     mkdir -m 755 -- "$root" || return
     isolated_ubuntu_root "$root" "$isolated_version" || return
-    mkdir -- "$root/.base-ready"
+    mkdir -- "$root/.base-ready" || return
+    isolated_recover_pending
 )
 
 isolated_package_tools() {
@@ -372,12 +414,17 @@ isolated_refresh() {
     done
 }
 
-prepare_isolated_tools() {
+# Populate the caller's local packages array for both lookup and repair.
+isolated_profile_packages() {
     local tools
-    local -a packages
     tools=$(platform_inspection_packages "$isolated_family" "$1" "${fio_bin:-}") || return
     mapfile -t packages <<< "$tools"
     packages+=(jq)
+}
+
+prepare_isolated_tools() {
+    local -a packages
+    isolated_profile_packages "$1" || return
     if isolated_ready "${packages[@]}" >/dev/null; then
         printf '격리 도구 재사용 · %s\n' "$isolated_work/root" >&2
         return 0

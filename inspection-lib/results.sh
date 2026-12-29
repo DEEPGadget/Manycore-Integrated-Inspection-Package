@@ -22,6 +22,7 @@ declare -A titles=(
 )
 active=()
 scratch_runs=()
+published_run_dir=
 
 timestamp() { date --iso-8601=seconds; }
 have() { command -v "$1" >/dev/null; }
@@ -37,8 +38,14 @@ lock_results() {
 
 # The caller owns the run directory and serializes its updates.
 update_manifest() {
-    jq "$@" "$manifest" > "$run_dir/.manifest.tmp"
-    mv -f -- "$run_dir/.manifest.tmp" "$manifest"
+    local tmp
+    tmp=$(mktemp -- "$run_dir/.manifest.XXXXXXXX") || return 1
+    if ! jq -e "$@" "$manifest" > "$tmp" || [[ ! -s $tmp ]] ||
+        ! chmod --reference="$manifest" -- "$tmp" || ! mv -fT -- "$tmp" "$manifest"; then
+        rm -f -- "$tmp"
+        printf '검수 상태 저장 실패: %s\n' "$manifest" >&2
+        return 1
+    fi
 }
 
 result_directory() {
@@ -109,7 +116,6 @@ init_results() {
     manifest="$run_dir/manifest.json"
     host=$(hostname)
     run_started_at=$(timestamp)
-    if is_test_ssd_host "$host"; then os_context=test-ssd; fi
     {
         for item in "${!titles[@]}"; do
             if [[ $inspection_type != software && ( $item == 33_system_versions || $item == 34_additional_packages ) ]]; then continue; fi
@@ -128,11 +134,18 @@ init_results() {
 finish_independent_result() {
     update_manifest --arg command "$mode" --arg at "$(timestamp)" '
         .command=$command | .finished_at=$at |
-        .items |= with_entries(if .value.status=="pending" then .value.status="not_collected" else . end)'
+        .items |= with_entries(if .value.status=="pending" then .value.status="not_collected" else . end)' || return 2
+    # inspect publishes its generated files together with the review links.
+    if [[ $mode != inspect ]] && ! publish_manycore_result; then
+        stage export_failed
+        return 2
+    fi
 }
 
 publish_manycore_result() {
     local rc=0
+    # The EXIT trap also covers interrupted runs. Do not hand off the same run twice.
+    [[ $published_run_dir != "$run_dir" ]] || return 0
     check_result_path "$run_dir" || return 1
     if [[ -n ${manycore_operator:-} ]]; then
         # Only hand off artifacts. The privileged runner must keep its state and containing directories protected.
@@ -142,14 +155,17 @@ publish_manycore_result() {
                 -execdir chown --no-dereference -- "$manycore_operator_uid:$manycore_operator_gid" '{}' + \) || rc=1
     fi
     set_manycore_log_modes "$run_dir" "${result_group:-}" || rc=1
-    if (( rc )); then printf '검수 결과 소유권 또는 로그 권한 적용 실패: %s\n' "$run_dir" >&2; fi
-    return "$rc"
+    if (( rc )); then
+        printf '검수 결과 소유권 또는 로그 권한 적용 실패: %s\n' "$run_dir" >&2
+        return "$rc"
+    fi
+    published_run_dir=$run_dir
 }
 
 announce() { jq -cn --arg manifest "$manifest" '{manifest:$manifest}'; }
 
 stage() {
-    update_manifest --arg stage "$1" '.stage = $stage'
+    update_manifest --arg stage "$1" '.stage = $stage' || return
     printf '[%s]\n' "$1" >&2
 }
 
@@ -162,7 +178,7 @@ write_result() {
     {
         printf '검수 시작 시각: %s\n' "$run_started_at"
         printf '로그 수집 시각: %s\n' "$stamp"
-        if [[ $os_context == test-ssd ]] || is_test_ssd_host "$host"; then
+        if [[ $os_context == test-ssd ]]; then
             printf '환경: 테스트 SSD (test-ssd)\n'
         fi
         printf '\n'
@@ -172,8 +188,8 @@ write_result() {
             printf '%s\n장비 S/N %s | %s\n\n' "${titles[$id]}" "$serial_label" "$host" | format_report_log
             printf '%s\n' "$body" | format_report_log | align_report_tables
         fi
-    } > "$run_dir/.$id.tmp"
-    mv -f -- "$run_dir/.$id.tmp" "$run_dir/$id.log"
+    } > "$run_dir/.$id.tmp" || return
+    mv -fT -- "$run_dir/.$id.tmp" "$run_dir/$id.log" || return
     update_manifest --arg id "$id" --arg status "$status" --arg stamp "$stamp" --arg raw "$raw" \
         --arg title "${titles[$id]}" --argjson attachments "$attachments" \
         '.items[$id].title //= $title
@@ -240,7 +256,7 @@ capture() {
     else
         printf '출력 확인 필요 · %s/%s\n' "$run_dir" "$raw" >&2
         write_result "$id" error "출력 확인 필요 · 원본: $raw" "$raw"
-    fi
+    fi || return
     rm -f -- "$run_dir/.stdout" "$run_dir/.stderr"
 }
 

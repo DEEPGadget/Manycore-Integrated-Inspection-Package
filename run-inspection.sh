@@ -15,6 +15,7 @@ usage() {
 매니코어소프트 통합 검수 · run-inspection.sh
   run은 --release 필수. 신규 소프트웨어 run은 호스트 드라이버와 설정을 변경할 수 있습니다.
   --fio-profile readonly는 NVMe 부하에만 적용됩니다. 호스트 변경을 차단하지 않습니다.
+  명시한 부하가 출고 기본값보다 우선합니다. 빈 값·상충하는 중복 옵션은 실행 전에 거부합니다.
 
 검수 및 결과 (sudo ./run-inspection.sh 명령 [옵션])
   run --release new|add|rma|other   전경 자동 검수. NEW 소프트웨어만 누락 드라이버·설정 적용
@@ -55,7 +56,8 @@ usage() {
   --setup-workdir DIR    빌드·도구 경로 (기본 체크아웃의 build/)
 
 시험 [run / start / burn / nccl / collect --run-tests]
-  하드웨어 검수는 장비 수집만 실행. 버닝과 NCCL은 항상 꺼짐.
+  하드웨어 검수는 장비 수집만 실행. --run-tests 또는 부하 프로필과 함께 지정할 수 없음.
+  collect에서는 --run-tests를 지정해야 부하 프로필을 사용할 수 있습니다.
   --burning PROFILE       full | no-disk | gpu-only | cpu-only | off
                           full: CPU·GPU·RAM·NVMe (new 기본)
                           no-disk: CPU·GPU·RAM (add/rma/other 기본)
@@ -64,20 +66,24 @@ usage() {
                           off: 버닝만 생략 (조건을 충족하면 NCCL은 별도로 실행)
   --gpus all|0,2          NVIDIA 버닝·NCCL 대상 GPU 번호 (기본 all)
   --gpu-temp-limit N      가속기(NVIDIA·RNGD·TT) 버닝 중단 온도 1~95°C (기본 85°C)
+                          NVIDIA 버닝과 NCCL은 각각 시작 직전 대상 GPU 모두 상한 미만일 때만 실행
   --cpu-temp-limit N      CPU 버닝 중단 온도 1~105°C (기본 105°C)
   --dimm-temp-limit N     DIMM(RAM) 버닝 중단 온도 1~95°C (기본 85°C)
   --burn-seconds N        GPU·CPU·RAM·NVMe 공통 버닝 시간 (기본 3600초)
   --idle-seconds N        버닝 후 유휴 온도 수집 60~600초 (기본 60초, 0은 생략)
   --memory-mib N          RAM 시험 할당량 MiB (기본 auto, 전체 RAM의 80% 목표)
-  --burnin FILE           NVIDIA 버닝 실행 파일 지정
+  --burnin FILE           NVIDIA GPU만 맡길 실행 파일 (--no-cpu 지원 필수)
+                          full·no-disk의 CPU·RAM 부하는 통합 실행기가 담당
   --nccl FILE             NCCL all_reduce_perf 실행 파일 지정
   --fio FILE              NVMe 부하에 쓸 fio 실행 파일 지정 (기본 PATH의 fio)
   --fio-profile NAME|FILE NVMe 부하 프로필 (full에서 사용): heat(기본) | mixed | light | readonly
                           readonly: 루트 디스크 포함 NVMe 원시 장치를 fio --readonly로 읽기만 함
                           또는 사용자 프로필 파일 경로 (fio-profiles/ 참고)
 
-  가속기·CPU·DIMM 온도 한계는 각각 적용. 초기검수는 별도 기본값 사용 (initial --help).
+  단독 burn에도 지정 온도 한계 적용. 초기검수(initial)만 가속기 한계 70°C 고정.
+  선택한 NVIDIA GPU 유휴 온도가 한계 미만인지 확인한 뒤 부하를 시작합니다.
   --gpus는 NVIDIA에만 적용. RNGD·Tenstorrent는 감지된 장치 전체를 시험.
+  GPU 번호 지정 시 호스트 변경 전에 UUID 조회 필요. full 재개 시 fio 파일 내용도 일치해야 함.
   NCCL은 소프트웨어 검수에서 선택된 NVIDIA GPU가 2개 이상일 때 실행 가능.
   NCCL은 호환 빌드 재사용, 격리 빌드 또는 --nccl FILE 사용. burn 단독은 제외.
   같은 S/N으로 다시 실행해도 raw/에 실행별 결과를 보존합니다.
@@ -95,24 +101,20 @@ EOF
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 case_id= serial= os_context= output="$manycore_result_dir" scratch= result_group=
-driver= cuda= burnin= nccl= fio_bin= fio_profile= gadget_dir=
+cuda= burnin= nccl= fio_bin= fio_profile= fio_profile_digest= gadget_dir=
 rngd_tool_dir=
-setup_script="$script_dir/setup/setup-inspection.sh"
 setup_workdir="$manycore_build_dir"
 burn_seconds=3600 memory_mib=auto
 burn_gpus=all burn_gpu_uuids= available_gpu_count=0 selected_gpu_count=0
 gpu_temp_limit=85 cpu_temp_limit=105 dimm_temp_limit=85
 idle_seconds=60
-burn_gpu=0 burn_cpu=0 nvme_burn=0 burn_phase_only=0
-if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then burn_phase_only=1; fi
+burn_gpu=0 burn_cpu=0 plan_nvme=0 nvme_burn=0 initial_burn=0
 nvme_mounts=()
 accelerators=
-run_tests=0 installed=0 skip_install=0 install_docker=0 setup_needs_reboot=1
-isolate_packages=0 isolate_requested=0 host_setup=0 custom_setup=0 isolated_work=
-install_cuda=1 install_nccl=1 gpu_burn_skip_reason=
-burning= inspection_type=software inspection_type_explicit=0 release_type=new
-factory_run=0 release_provided=0 dependency_failed=0 reboot_reasons=
-declare -A unavailable_vendors=()
+run_tests=0 skip_install=0 isolate_packages=0 isolate_requested=0 isolated_work=
+install_cuda=1 install_nccl=1 nccl_skip_reason= nccl_error=
+burning= inspection_type= release_type= case_id_explicit=0 reboot_reasons=
+burn_nvidia=0 burn_npus=() accel_skip_notes=
 
 read_serial() {
     local value=
@@ -134,75 +136,68 @@ apply_start_defaults() {
     local account=${SUDO_USER:-}
     case_id=${case_id:-"$(hostname)-$(date -u +%Y%m%dT%H%M%S%NZ)"}
     serial=${serial:-"$(read_serial)"}
-    os_context=${os_context:-unknown}
-    if [[ $mode == start ]] && (( ! inspection_type_explicit )) && is_test_ssd_host "$(hostname)"; then
-        inspection_type=hardware
-        printf '테스트 SSD 호스트 감지 · 하드웨어 검수 시작\n' >&2
+    if is_test_ssd_host "$(hostname)"; then
+        os_context=${os_context:-test-ssd}
+        if [[ ( $mode == run || $mode == start ) && -z $inspection_type ]]; then
+            inspection_type=hardware
+            printf '테스트 SSD 호스트 감지 · 하드웨어 검수 시작\n' >&2
+        fi
     fi
+    os_context=${os_context:-unknown}
     if [[ -n $account && $account != root ]]; then
         result_group=${result_group:-"$(id -gn -- "$account")"}
     fi
 }
 
 parse_options() {
-    local legacy_nvme=
+    local key field value
+    local -A supplied=()
     while (( $# )); do
-        local key=$1 field
-        case "$key" in
+        key=$1
+        case $key in
             -h|--help) usage; exit 0 ;;
-            --no-reboot) shift; continue ;;
             --run-tests) run_tests=1; shift; continue ;;
             --isolate-packages) isolate_requested=1; shift; continue ;;
-            --host-setup) host_setup=1; shift; continue ;;
-            --install-docker)
-                [[ $mode == resume ]] || die '검수 명령에서는 Docker를 설치하지 않습니다.'
-                install_docker=1; shift; continue ;;
             --no-cuda) install_cuda=0; install_nccl=0; shift; continue ;;
             --no-nccl) install_nccl=0; shift; continue ;;
             --skip-install)
-                [[ $mode == start ]] || die '--skip-install은 본 검수(start)에서 사용할 수 있습니다.'
+                [[ $mode == start ]] || die '--skip-install은 start에서만 사용할 수 있습니다.'
                 skip_install=1; shift; continue ;;
-            --nvme-burn|--no-nvme-burn)
-                [[ $mode == resume ]] || die "제거된 옵션입니다. --burning으로 부하를 지정하세요. $key"
-                legacy_nvme=$key; shift; continue ;;
-            --nccl-gpus|--test-seconds)
-                [[ $mode == resume ]] || die "제거된 옵션입니다. GPU는 --gpus, 시간은 --burn-seconds로 지정하세요. $key"
-                (( $# >= 2 )) || die "$key 값이 필요합니다."
+            --host-setup|--install-docker) die '검수 명령에서는 호스트 일괄 설치를 지원하지 않습니다.' ;;
+            --setup|--driver|--cuda|--rngd-tool-dir)
+                # Older isolated checkpoints serialized these unused defaults.
+                [[ $mode == resume && $# -ge 2 ]] || die "지원하지 않는 검수 옵션: $key"
+                [[ $key == --setup || -z $2 ]] || die '지원하지 않는 재개 설정입니다.'
                 shift 2; continue ;;
-            --installed)
-                [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
-                installed=1; shift; continue ;;
-            --setup) if [[ $mode != resume ]]; then custom_setup=1; fi; field=setup_script ;;
-            --rngd-tool-dir)
-                [[ $mode == resume ]] || die "알 수 없는 옵션: $key"
-                field=rngd_tool_dir ;;
-            --release) key=--release-type; field=release_type ;;
-            --type) field=inspection_type ;;
-            --sn) field=serial ;;
+            --release|--release-type) field=release_type ;;
+            --type|--inspection-type) field=inspection_type ;;
+            --sn|--serial) field=serial ;;
             --fio) field=fio_bin ;;
-            --fio-profile) field=fio_profile ;;
             --gpus) field=burn_gpus ;;
-            --case-id|--serial|--os-context|--output|--scratch|--result-group|--driver|--cuda|\
-            --burnin|--nccl|--setup-workdir|--burn-seconds|--memory-mib|--burning|--inspection-type|--release-type|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--idle-seconds)
+            --case-id|--os-context|--output|--scratch|--result-group|--fio-profile|--burnin|--nccl|\
+            --setup-workdir|--burn-seconds|--memory-mib|--burning|--gpu-temp-limit|--cpu-temp-limit|--dimm-temp-limit|--idle-seconds)
                 field=${key#--}; field=${field//-/_} ;;
             *) die "알 수 없는 옵션: $key" ;;
         esac
-        (( $# >= 2 )) || die "$key 값이 필요합니다."
-        if [[ $mode == resume && $field == inspection_type ]]; then
-            case "$2" in new|add|rma|other) field=release_type ;; esac
+        [[ $# -ge 2 && $2 != --* && $2 != -h ]] || die "$key 값이 필요합니다."
+        value=$2
+        if [[ ! $value =~ [^[:space:]] ]]; then
+            case "$mode:$field" in
+                resume:scratch|resume:result_group|resume:burnin|resume:nccl|resume:fio_bin|resume:fio_profile) ;;
+                *) die "$key 값이 필요합니다." ;;
+            esac
         fi
-        if [[ $field == inspection_type ]]; then inspection_type_explicit=1; fi
-        if [[ $key == --release-type ]]; then release_provided=1; fi
-        if [[ $key == --burning && -z $2 ]]; then die '빈 번인 프로필은 사용할 수 없습니다.'; fi
-        if [[ $mode == burn && $key == --burning && -n $burning && ${2,,} != "$burning" ]]; then
-            die '상충하는 번인 프로필을 지정했습니다.'
+        case $field in
+            inspection_type|release_type|burning|os_context|burn_gpus) value=${value,,} ;;
+        esac
+        if [[ ${supplied[$field]+yes} && ${supplied[$field]} != "$value" ]]; then
+            die "상충하는 옵션 값: $key"
         fi
-        printf -v "$field" '%s' "$2"
+        supplied[$field]=$value
+        printf -v "$field" '%s' "$value"
         shift 2
     done
-    if [[ $mode == resume && $burning == on ]]; then
-        case "$legacy_nvme" in --no-nvme-burn) burning=no-disk ;; *) burning= ;; esac
-    fi
+    if [[ ${supplied[case_id]+yes} ]]; then case_id_explicit=1; fi
 }
 
 require_jq() {
@@ -224,79 +219,97 @@ load_saved_options() {
     local mode=resume checkpoint=$1
     local -a options
     check_root_path "$checkpoint" || die '관리자가 저장한 검수 설정을 확인하세요.'
+    jq -e 'type=="array" and length>0 and all(.[];type=="string" and (contains("\u0000")|not))' "$checkpoint" >/dev/null ||
+        die '검수 재개 옵션을 읽을 수 없습니다.'
     mapfile -d '' -t options < <(jq -j '.[] | ., "\u0000"' "$checkpoint")
     (( "${#options[@]}" )) || die '검수 재개 옵션을 읽을 수 없습니다.'
     parse_options "${options[@]}"
-    # Old checkpoints stored a generated default as though it were an override.
-    if [[ $burnin == "$setup_workdir/projects/prodtech_inspection/run-burnin.sh" ]]; then burnin=; fi
 }
 
-resolve_burn_profile() {
-    if [[ -z $burning ]]; then
-        case "$inspection_type:$release_type" in
-            hardware:*) burning=off ;;
-            software:new) burning=full ;;
-            *) burning=no-disk ;;
-        esac
+# Decide host authority independently of load defaults. A compatibility start
+# may default to a full load, but can never opt into automatic host changes.
+allow_host_changes() {
+    [[ $mode == run && $inspection_type == software && $release_type == new && $isolate_packages == 1 ]]
+}
+
+allow_root_nvme_write() {
+    [[ $release_type == new && $plan_nvme == 1 ]]
+}
+
+resolve_inspection_plan() {
+    if [[ $mode == run && -z $release_type ]]; then die 'run은 --release new|add|rma|other를 명시하세요.'; fi
+    release_type=${release_type:-new}
+    inspection_type=${inspection_type:-software}
+    case $inspection_type in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다.' ;; esac
+    case $release_type in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
+    if (( skip_install )) || [[ $mode == collect ]]; then
+        (( ! isolate_requested )) || die '설치 생략과 격리 설치를 동시에 요청할 수 없습니다.'
+        isolate_packages=0
+    else
+        isolate_packages=1
     fi
-    burn_gpu=0 burn_cpu=0
-    case "$burning" in
-        full|no-disk) burn_gpu=1; burn_cpu=1 ;;
+    case $mode in
+        nccl)
+            [[ $inspection_type == software && -z $burning ]] && (( install_nccl )) || die 'nccl은 소프트웨어 전용이며 번인 프로필·NCCL 제외 옵션을 받지 않습니다.'
+            burning=off; run_tests=1 ;;
+        burn)
+            [[ $inspection_type == software && $burning != off ]] || die 'burn은 소프트웨어 부하 전용입니다.'
+            run_tests=1
+            if [[ ${MANYCORE_INITIAL_BURN:-0} == 1 ]]; then
+                initial_burn=1
+                if (( gpu_temp_limit > 70 )); then gpu_temp_limit=70; fi
+            fi ;;
+        run|start|resume)
+            if [[ $inspection_type == software ]]; then run_tests=1; fi ;;
+        inspect|logs|report) (( ! run_tests )) || die '부하가 필요하면 burn 또는 run 명령을 사용하세요.' ;;
+    esac
+    if [[ $inspection_type == hardware ]] && (( run_tests )); then die '하드웨어 검수에서는 부하를 실행하지 않습니다.'; fi
+    if (( ! run_tests )); then
+        [[ -z $burning || $burning == off ]] || die '이 명령에서는 부하를 실행하지 않습니다. collect에는 --run-tests가 필요합니다.'
+        burning=off
+    elif [[ -z $burning ]]; then
+        if [[ $release_type == new ]]; then burning=full; else burning=no-disk; fi
+    fi
+    burn_cpu=0 burn_gpu=0 plan_nvme=0
+    case $burning in
+        full) burn_cpu=1; burn_gpu=1; plan_nvme=1 ;;
+        no-disk) burn_cpu=1; burn_gpu=1 ;;
         gpu-only) burn_gpu=1 ;;
         cpu-only) burn_cpu=1 ;;
         off) ;;
         *) die '--burning은 full, no-disk, gpu-only, cpu-only, off 중 하나로 지정하세요.' ;;
     esac
+    nccl_skip_reason=
+    if (( ! run_tests )); then nccl_skip_reason='시험 미요청'
+    elif [[ $mode == burn ]]; then nccl_skip_reason='단독 번인 및 초기검수에서는 NCCL 시험 생략'
+    elif [[ $burning == cpu-only ]]; then nccl_skip_reason='CPU 단독 번인에서 NCCL 생략'
+    elif (( ! install_nccl )) && [[ -z $nccl ]]; then nccl_skip_reason='--no-cuda/--no-nccl에 따라 NCCL 시험 생략'
+    fi
+    [[ -z $nccl || -z $nccl_skip_reason ]] || die '이 검사 범위에서는 --nccl 실행 파일을 사용할 수 없습니다.'
+    [[ -z $burnin ]] || (( burn_gpu )) || die '가속기 번인이 없는 검사에서는 --burnin을 사용할 수 없습니다.'
+    if [[ $burn_gpus != all && -n $nccl_skip_reason ]] && (( ! burn_gpu )); then
+        die 'NVIDIA 부하가 없는 검수에서 GPU 번호를 지정할 수 없습니다.'
+    fi
 }
 
 validate_inspection_options() {
-    local number
-    burning=${burning,,}
-    inspection_type=${inspection_type,,}
-    release_type=${release_type,,}
-    case "$inspection_type" in hardware|software) ;; *) die '--inspection-type은 hardware 또는 software입니다. 출고 구분은 --release-type을 사용하세요.' ;; esac
-    case "$release_type" in new|add|rma|other) ;; *) die '--release-type에 new, add, rma, other 중 하나를 지정하세요.' ;; esac
-    case $burning in ''|full|no-disk|cpu-only|gpu-only|off) ;; *) die '지원하지 않는 번인 프로필입니다.' ;; esac
-    if [[ $mode != resume ]] && (( host_setup || custom_setup || install_docker )) ; then
-        die '호스트 일괄 설치는 사용할 수 없습니다. install 또는 config 명령을 사용하세요.'
-    fi
-    if [[ $mode != resume && ( -n $driver || -n $cuda ) ]]; then die '버전은 install TARGET --version 으로 지정하세요.'; fi
-    if (( isolate_requested && ! isolate_packages )) && { (( skip_install )) || [[ $mode == collect ]]; }; then
-        die '설치 생략과 격리 설치를 동시에 요청할 수 없습니다.'
-    fi
-    if (( factory_run && ! release_provided )); then die 'run은 --release new|add|rma|other를 명시하세요.'; fi
-    if (( factory_run && skip_install )); then die 'run은 --skip-install을 지원하지 않습니다. start를 사용하세요.'; fi
-    case $mode in
-        nccl)
-            [[ $inspection_type == software && -z $burning ]] && (( install_nccl )) || die 'nccl은 소프트웨어 전용이며 번인 프로필·NCCL 제외 옵션을 받지 않습니다.'
-            burning=off ;;
-        inspect|logs|report)
-            [[ -z $burning || $burning == off ]] && (( ! run_tests )) || die '부하가 필요하면 burn 또는 run 명령을 사용하세요.'
-            burning=off ;;
-    esac
-    if [[ $inspection_type == hardware ]]; then
-        if [[ $mode == burn || ( -n $burning && $burning != off ) ]]; then die '하드웨어 검수에서는 부하를 실행하지 않습니다.'; fi
-        burning=off; run_tests=0
-    fi
-    if [[ $mode == burn && $burning == off ]]; then die 'burn에서는 off를 지정할 수 없습니다.'; fi
-    if [[ $mode != resume && $mode != collect ]]; then
-        if (( ! skip_install )); then isolate_packages=1; fi
-        skip_install=1
-    fi
-    resolve_burn_profile
+    local gpu
+    local -A seen=()
     [[ -n $case_id && -n $serial && -n $output ]] || die '--case-id, --sn, --output이 필요합니다.'
     [[ $serial != *$'\n'* && $serial != *$'\r'* ]] || die '--sn은 한 줄로 지정하세요.'
     case "$os_context" in
         shipping|test-ssd|test|unknown) ;;
         *) die '--os-context에 shipping, test-ssd, test 중 하나를 지정하세요.' ;;
     esac
-    for number in "$burn_seconds"; do
-        [[ $number =~ ^[1-9][0-9]{0,7}$ ]] || die '시간과 GPU 수는 양수로 지정하세요.'
-    done
+    [[ $burn_seconds =~ ^[1-9][0-9]{0,7}$ ]] || die '--burn-seconds에는 양수를 지정하세요.'
     [[ $memory_mib == auto || $memory_mib =~ ^[1-9][0-9]{0,7}$ ]] ||
         die '--memory-mib에는 양수를 지정하세요.'
     [[ $burn_gpus == all || $burn_gpus =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]] ||
         die '--gpus에는 all 또는 쉼표로 구분한 GPU 번호를 지정하세요. 예: --gpus 0,2'
+    for gpu in ${burn_gpus//,/ }; do
+        [[ ! ${seen[$gpu]+yes} ]] || die "중복된 GPU 번호: $gpu"
+        seen[$gpu]=1
+    done
     [[ $gpu_temp_limit =~ ^[1-9][0-9]?$ ]] && (( gpu_temp_limit <= 95 )) ||
         die '--gpu-temp-limit은 1~95 사이의 정수로 지정하세요.'
     [[ $cpu_temp_limit =~ ^[1-9][0-9]{0,2}$ ]] && (( cpu_temp_limit <= 105 )) ||
@@ -307,14 +320,12 @@ validate_inspection_options() {
         [[ $idle_seconds =~ ^[1-9][0-9]{1,2}$ ]] && (( idle_seconds >= 60 && idle_seconds <= 600 )) ||
             die '--idle-seconds는 60~600 사이의 정수로 지정하세요.'
     fi
-    [[ -z $cuda || $cuda =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] ||
-        die '--cuda는 MAJOR.MINOR[.PATCH] 형식으로 지정하세요.'
+    resolve_inspection_plan
 }
 
 normalize_inspection_paths() {
     output=$(realpath -m -- "$output")
     setup_workdir=$(realpath -m -- "$setup_workdir")
-    setup_script=$(realpath -m -- "$setup_script")
     [[ -z $scratch ]] || scratch=$(realpath -m -- "$scratch")
     [[ -z $burnin ]] || burnin=$(realpath -m -- "$burnin")
     [[ -z $nccl ]] || nccl=$(realpath -m -- "$nccl")
@@ -324,19 +335,27 @@ normalize_inspection_paths() {
     elif [[ -n $fio_profile && ! $fio_profile =~ ^[A-Za-z0-9_-]+$ ]]; then
         die '--fio-profile에는 heat, mixed, light 같은 이름이나 .fio 파일 경로를 지정하세요.'
     fi
+    local executable
+    for executable in "$burnin" "$nccl" "$fio_bin"; do
+        [[ -z $executable || ( -f $executable && -x $executable ) ]] || die "시험 실행 파일을 찾지 못했습니다: $executable"
+    done
+    if [[ -n $burnin ]] && ! grep -Fq -- '--no-cpu' "$burnin"; then
+        die '--burnin에는 --no-cpu를 지원하는 버닝 스크립트가 필요합니다.'
+    fi
+    if (( plan_nvme )); then validate_fio_profile || die 'NVMe 부하 프로필을 확인하세요.'; fi
 }
 
 original_argv=("$@")
-mode=${1:-start}
+mode=${1-start}
 case "$mode" in
-    run) factory_run=1; mode=start; shift ;;
+    run) shift ;;
     burn)
         shift
-        burn_phase_only=1
-        case ${1:-} in
-            cpu|gpu) burning="$1-only"; shift ;;
-            full|no-disk|gpu-only|cpu-only) burning=$1; shift ;;
-        esac ;;
+        if (( $# )) && [[ $1 != -* ]]; then
+            profile=${1,,}; shift
+            case $profile in cpu|gpu) profile+=-only ;; esac
+            set -- --burning "$profile" "$@"
+        fi ;;
     inspect|logs|report|nccl) shift ;;
     install) shift; install_cli "$@"; exit ;;
     config) shift; config_cli "$@"; exit ;;
@@ -357,9 +376,8 @@ case "$mode" in
             exit 0
         fi
         (( $# <= 1 && EUID == 0 )) || die 'sudo bash run-inspection.sh resume [manifest.json]'
-        platform_use_existing || have jq || die '기존 검수 환경의 jq를 확인하세요.'
-        saved_manifest=$(resolve_resume_manifest "$@") || exit 2
-        resume "$saved_manifest"; exit ;;
+        platform_use_existing || die '재개할 격리 환경을 확인하세요.'
+        resume "$@"; exit ;;
     status)
         shift
         if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -384,19 +402,15 @@ if [[ $mode != collect ]]; then
     apply_start_defaults
 fi
 validate_inspection_options
-case $mode in
-    start) if [[ $inspection_type == software ]]; then run_tests=1; fi ;;
-    burn|nccl) run_tests=1 ;;
-esac
 normalize_inspection_paths
 if [[ $mode != collect && $mode != report && -d $(result_directory)/raw ]]; then
     if ! have jq; then platform_use_existing || die '이전 실행 조회에 필요한 격리 환경이나 jq를 확인하세요.'; fi
-    if saved_manifest=$(mode=start resolve_resume_manifest); then
-        if [[ $mode != start || $release_type != new || $inspection_type != software ]] || (( ! factory_run )); then
+    if saved_manifest=$(resolve_resume_manifest); then
+        if ! allow_host_changes; then
             die "이 장비에 재부팅 대기 검수가 있습니다. 명시적으로 resume을 사용하세요: $saved_manifest"
         fi
         platform_use_existing || die '기존 격리 환경이 없어 자동 재개할 수 없습니다.'
-        resume "$saved_manifest" "$@"
+        resume "$saved_manifest"
         exit
     else
         rc=$?
@@ -415,7 +429,7 @@ elif (( run_tests && EUID == 0 )); then
 fi
 require_jq
 init_results
-trap 'finish_package_tracking || :; publish_manycore_result || :' EXIT
+trap finish_inspection EXIT
 trap stop_run INT TERM
 announce
 case $mode in
@@ -423,7 +437,7 @@ case $mode in
     logs) logs_only; exit ;;
     burn|nccl) workload_only; exit ;;
 esac
-if (( factory_run )) && [[ $release_type == new && $inspection_type == software ]]; then
+if allow_host_changes; then
     printf 'NEW · 누락 드라이버 확인 및 승인된 설정 적용 · 자동 재부팅 없음\n' >&2
 elif (( isolate_packages )); then
     printf '호스트 설치 생략 · 격리 검수 도구 사용\n' >&2

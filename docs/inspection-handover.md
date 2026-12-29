@@ -7,10 +7,12 @@ Use the [operator guide](../README.md) for commands and the [architecture guide]
 Use the same serial number for hardware and software inspections. The entry point can read the serial number from SMBIOS, the system firmware's inventory, but supplying `--sn` explicitly makes it easier to match both runs to the order.
 
 - The hardware run inventories the server and exports data for the existing inspection app. The software run uses the selected release and load profiles. The [mode and release tables](../README.md#choose-the-right-inspection) explain the defaults.
-- A hostname containing `test-ssd` selects hardware inspection when you omit the inspection type in `start`. To run software inspection there, explicitly pass `--inspection-type software`. Recognized inspection SSDs and USB media are excluded from applicable inventory tables. Kernel and diagnostic originals can still contain those devices.
+- A hostname containing `test-ssd` selects hardware inspection when you omit the inspection type in `run` or `start`. Explicit OS context takes precedence over the hostname. To run software inspection there, explicitly pass `--inspection-type software`. Recognized inspection SSDs and USB media are excluded from applicable inventory tables. Kernel and diagnostic originals can still contain those devices.
 - For `awaiting_reboot`, read `reboot_reasons` in the manifest and keep the checkout, isolated root and result directory intact. Manually reboot, reconnect and repeat the same `run` command or use `sudo ./run-inspection.sh resume [manifest.json]`. A standalone installer returning `3` does not create this checkpoint.
+- A numbered GPU request depends on its NVIDIA UUID mapping. A `full` checkpoint also stores a digest of the parsed fio profile input. Never substitute a different profile at the same path during a reboot. If an older checkpoint lacks the required identity data, preserve it and start a new inspection in a different output directory.
 - `inspect`, `burn`, `nccl` and `logs` each create independent evidence. They do not reapply saved options. Only a matching NEW software `run` or explicit `resume` may continue a reboot checkpoint.
 - While burn-in is running, the terminal shows the highest available CPU sensor reading about every five seconds. If an operator presses **Ctrl+C** during burn-in, the tool stops the active load and retains the partial results. The integrated workflow continues with idle temperatures, eligible NCCL tests, and final diagnostics. The manifest records a manual cancellation in `.items["25_burnin"].cancelled`.
+- A custom NVIDIA `--burnin` launcher must support `--no-cpu`. The controller owns CPU and memory workers and checks their activity independently. A successful exit with no evidence of work is not a successful test. Check selected GPU idle temperatures before both burn-in and NCCL, including communication-only runs.
 - `status --follow` follows a run until a stopping point is reached. Use the manifest path printed at startup to inspect an exact run, particularly when the latest published link points elsewhere.
 
 ## Code map
@@ -19,9 +21,9 @@ Use the same serial number for hardware and software inspections. The entry poin
 | --- | --- |
 | [run-inspection.sh](../run-inspection.sh) | Parses options, identifies the host, selects the mode, and handles reboot checkpoints. |
 | [workflow.sh](../inspection-lib/workflow.sh) and [setup.sh](../inspection-lib/setup.sh) | Run the integrated workflow and verify prerequisites. Standalone commands invoke the matching module directly. |
-| [install.sh](../inspection-lib/install.sh), [drivers.sh](../inspection-lib/drivers.sh), [config.sh](../inspection-lib/config.sh) | Separate component installation, missing-driver policy and settings. The legacy `setup/setup-inspection.sh` is not invoked by the integrated workflow. |
+| [install.sh](../inspection-lib/install.sh), [drivers.sh](../inspection-lib/drivers.sh), [config.sh](../inspection-lib/config.sh) | Separate component installation, missing-driver policy and settings. The host-changing legacy `setup/setup-inspection.sh` is not invoked by the integrated workflow. Its exit code `3` means manual reboot required, not a resumable inspection. |
 | [accelerators.sh](../inspection-lib/accelerators.sh) and [collect.sh](../inspection-lib/collect.sh) | Detect accelerator PCI IDs, call vendor utilities, and collect device inventory and operating system settings. |
-| [stress-tests.sh](../inspection-lib/stress-tests.sh), [nvme-burn.sh](../inspection-lib/nvme-burn.sh), [thermal-guard.sh](../inspection-lib/thermal-guard.sh), and [idle-temperatures.sh](../inspection-lib/idle-temperatures.sh) | Run workloads, supervise temperatures, and write temperature records. |
+| [stress-tests.sh](../inspection-lib/stress-tests.sh), [nccl.sh](../inspection-lib/nccl.sh), [nvme-burn.sh](../inspection-lib/nvme-burn.sh), [thermal-guard.sh](../inspection-lib/thermal-guard.sh), and [idle-temperatures.sh](../inspection-lib/idle-temperatures.sh) | Run workloads, supervise temperatures, and write temperature records. |
 | [rngd-burn.sh](../inspection-lib/rngd-burn.sh), [tt-burnin.sh](../inspection-lib/tt-burnin.sh), and [nccl.sh](../inspection-lib/nccl.sh) | Run the vendor-specific workloads and provision NVIDIA communication tests. |
 | [results.sh](../inspection-lib/results.sh) and [inspection-data.sh](../inspection-lib/inspection-data.sh) | Manage run history, the manifest, hardware/software cross-checks, and app exports. |
 | [log-bundle.sh](../inspection-lib/log-bundle.sh) and [execution-log.sh](../inspection-lib/execution-log.sh) | Collect final attachments and mirror terminal output into per-script execution logs. |
@@ -47,7 +49,7 @@ RNGD reuses a prepared burner or provisions the pinned source in the Ubuntu isol
 
 ### Tenstorrent
 
-The [Tenstorrent installer](../setup/install-tenstorrent.sh) installs TT-KMD and TT-SMI from the vendor APT repository. If the APT build of TT-SMI fails at runtime, the installer uses the same version of the official Python distribution in `/opt/manycore/tt-smi/` and links it from `/usr/local/bin/tt-smi`.
+The [Tenstorrent installer](../setup/install-tenstorrent.sh) installs TT-KMD and TT-SMI from the vendor APT repository. Only a standalone full installer may fall back when the APT build of TT-SMI fails at runtime. The driver-only path does not use Python fallback. The full installer uses the same version of the official Python distribution in `/opt/manycore/tt-smi/` and links it from `/usr/local/bin/tt-smi`.
 
 - For a `tt_umd` import error, check `command -v tt-smi`, `tt-smi --version`, and `tt-smi -ls`. A missing `Description` field was observed in the Ubuntu 24.04 `python3-pyluwen` 0.8.2 package. Check that warning separately from runtime imports.
 - New inspection runs do not schedule firmware updates. A firmware change is a separate maintenance operation. Inspect pre-refactor checkpoints before resuming: legacy checkpoints are not accepted by the new resume path.
@@ -112,7 +114,7 @@ logs/<script name>/
 build/
 ```
 
-The manifest records stages, item status, and attachment paths. `inspection-data.json` contains app-oriented inventory, report sections, and available GPU and sensor records. Unavailable fields can be empty. Once both inventories are available, check `cross-check.json` for missing or differing components and serials. The compatibility `functest_*/` links point to the hardware export.
+The manifest records stages, item status, and attachment paths. Check `required_tests`, `failed_tests` and individual `items` rather than inferring execution from a temperature CSV. An NCCL-only failure does not invalidate a successful burn-in. `inspection-data.json` contains app-oriented inventory, report sections, and available GPU and sensor records. Unavailable fields can be empty. Once both inventories are available, check `cross-check.json` for missing or differing components and serials. The compatibility `functest_*/` links point to the hardware export.
 
 | Evidence to capture | Where to look |
 | --- | --- |

@@ -18,8 +18,24 @@ _npu_root_ready() {
     esac
 }
 
+_isolated_tt_wrapper() {
+    local root=$isolated_work/root runtime=/tt-runtime-$tt_burnin_revision loader libs
+    [[ -f $root$runtime/bin/tt-burnin && $(realpath -e -- "$root$runtime/bin/tt-burnin") == "$root$runtime/"* ]] || return 1
+    # Launch outside chroot for device access; do not use pip's chroot-only shebang.
+    libs=$root/usr/lib/x86_64-linux-gnu
+    loader=$libs/ld-linux-x86-64.so.2
+    [[ -x $loader && $(realpath -e -- "$loader") == "$root/"* && $(realpath -e -- "$root/usr/bin/python3") == "$root/"* ]] || return 2
+    printf '#!/bin/bash\nexec /usr/bin/env -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH PYTHONHOME=%q PYTHONPATH=%q %q --library-path %q %q -s %q "$@"\n' \
+        "$root/usr" "$root$runtime" "$loader" "$libs" "$root/usr/bin/python3" "$root$runtime/bin/tt-burnin"
+}
+
+_tt_version_ready() {
+    local version
+    version=$(timeout -k 5 30 "$1" --version 2>&1) && [[ -n $version ]]
+}
+
 _isolated_tt_install() (
-    local root=$isolated_work/root wrapper=$isolated_work/bin/tt-burnin loader libs
+    local root=$isolated_work/root wrapper=$isolated_work/bin/tt-burnin
     local runtime=/tt-runtime-$tt_burnin_revision
     isolated_install_packages ca-certificates git python3 python3-venv || return
     timeout -k 10 1800 chroot "$root" /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin GIT_TERMINAL_PROMPT=0 \
@@ -36,14 +52,19 @@ _isolated_tt_install() (
             if [[ -d $2 ]]; then mv -T "$2" "$src/previous"; fi
             mv -T "$src/runtime" "$2"
         ' bash "$tt_burnin_revision" "$runtime" || return
-    # Launch outside chroot for device access; do not use pip's chroot-only shebang.
-    libs=$root/usr/lib/x86_64-linux-gnu
-    loader=$libs/ld-linux-x86-64.so.2
-    [[ -x $loader && $(realpath -e -- "$loader") == "$root/"* && $(realpath -e -- "$root/usr/bin/python3") == "$root/"* ]] || return 2
-    printf '#!/bin/bash\nexec /usr/bin/env -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH PYTHONHOME=%q PYTHONPATH=%q %q --library-path %q %q -s %q "$@"\n' \
-        "$root/usr" "$root$runtime" "$loader" "$libs" "$root/usr/bin/python3" "$root$runtime/bin/tt-burnin" > "$wrapper.new" || return
-    chmod 755 -- "$wrapper.new" && timeout -k 5 30 "$wrapper.new" --version && mv -fT -- "$wrapper.new" "$wrapper"
+    local tmp
+    tmp=$(mktemp -- "$wrapper.XXXXXXXX") || return
+    trap 'rm -f -- "$tmp"' EXIT
+    _isolated_tt_wrapper > "$tmp" && chmod 755 -- "$tmp" && _tt_version_ready "$tmp" && mv -fT -- "$tmp" "$wrapper"
 )
+
+_isolated_rngd_ready() {
+    local file
+    for file in "$rngd_tool_dir/rngd-burn/"{burn.sh,target/npu/release/npu_burn}; do
+        [[ -f $file && $(realpath -e -- "$file") == "$rngd_tool_dir/"* ]] || return 1
+    done
+    rngd_burn_ready
+}
 
 _isolated_rngd_install() {
     local root=$isolated_work/root
@@ -55,7 +76,7 @@ _isolated_rngd_install() {
         printf 'RNGD 격리 빌드 실패 (PID·마운트 네임스페이스 필요) · %s/setup-rngd-burn.log\n' "$root" >&2
         return 2
     }
-    rngd_burn_ready || { printf '격리 RNGD 빌드 결과가 누락됐습니다.\n' >&2; return 2; }
+    _isolated_rngd_ready || { printf '격리 RNGD 빌드 결과가 누락됐습니다.\n' >&2; return 2; }
     : > "$rngd_tool_dir/.ready"
 }
 
@@ -73,7 +94,7 @@ existing_rngd_tool_dir() {
         isolated_cache_available || return 1
         rngd_tool_dir=$isolated_work/root$(_isolated_rngd_path)
         isolated_safe "$rngd_tool_dir" && [[ -f $rngd_tool_dir/.ready ]] &&
-            isolated_safe "$rngd_tool_dir/.ready" && rngd_burn_ready || return 1
+            isolated_safe "$rngd_tool_dir/.ready" && _isolated_rngd_ready || return 1
         printf '%s\n' "$rngd_tool_dir"
     fi
 }
@@ -87,15 +108,26 @@ _isolated_rngd_prepare() {
     isolated_with_exclusive _isolated_rngd_install "$path" || { rngd_tool_dir=; return 2; }
 }
 
+existing_tt_executable() {
+    local tool expected previous=
+    for tool in "$(tt_burnin_executable)" "$(command -v tt-burnin)"; do
+        [[ $tool != "$previous" && -f $tool && -x $tool ]] || continue
+        previous=$tool
+        if [[ -n ${isolated_work:-} && $tool == "$isolated_work/bin/tt-burnin" ]]; then
+            isolated_cache_available && isolated_safe "$tool" || continue
+            expected=$(_isolated_tt_wrapper) && [[ $(<"$tool") == "$expected" ]] || continue
+        fi
+        _tt_version_ready "$tool" || continue
+        printf '%s\n' "$tool"
+        return 0
+    done
+    return 1
+}
+
 ensure_isolated_npu() {
-    local tool
     case ${1:-} in
         tenstorrent)
-            if tool=$(tt_burnin_executable) && timeout -k 5 30 "$tool" --version >/dev/null 2>&1; then return 0; fi
-            if tool=$(command -v tt-burnin) && timeout -k 5 30 "$tool" --version >/dev/null 2>&1; then
-                isolated_tt_burnin=$tool
-                return 0
-            fi
+            if isolated_tt_burnin=$(existing_tt_executable); then return 0; fi
             _npu_root_ready || return
             isolated_with_exclusive _isolated_tt_install || { printf 'TT-Burnin 격리 설치 또는 버전 확인 실패\n' >&2; return 2; }
             isolated_tt_burnin=$isolated_work/bin/tt-burnin ;;

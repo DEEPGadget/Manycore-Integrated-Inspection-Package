@@ -1,216 +1,4 @@
 #!/usr/bin/env bash
-nccl_view() {
-    awk '/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+/ {print; n++}
-         /Avg bus bandwidth|Out of bounds|out-of-place|algbw/ {print}
-         /Out of bounds values/ {split($0, fields, ":"); if (fields[2]+0>0) wrong=1}
-         END {if (!n || wrong) exit 1}'
-}
-
-# NVIDIA GPU가 8장 초과면 단일 컴 municator로 실행할 수 없다 — CUDA 드라이버의 PCIe 피어
-# 매핑 한계가 8개라 8장 초과 시 Cuda failure 711 'peer mapping resources exhausted'로 실패한다
-# (NVIDIA/nccl#1874). 같은 토폴로지(SYS로 끊기지 않는) GPU끼리 8장 이하 그룹으로 나눈다.
-# 결과는 nccl_groups(그룹별 쉼표 구분 GPU 번호)와 nccl_group_note(분할 사유)에 남긴다.
-# 조회·파싱 실패 시 선택 순서대로 균등 분할하고 사유를 note에 남긴다. 2장 이상 그룹을
-# 만들 수 없으면 반환 1.
-nccl_plan_groups() {
-    local topo comps arc all_csv line isolated=
-    local -a selected=() ids=()
-    nccl_groups=()
-    nccl_group_note=
-    if [[ $burn_gpus == all ]]; then
-        local i
-        for (( i=0; i<selected_gpu_count; i++ )); do selected+=("$i"); done
-    else
-        IFS=, read -ra selected <<< "$burn_gpus"
-    fi
-    all_csv=$(IFS=,; echo "${selected[*]}")
-    if ! topo=$(timeout -k 5 30 nvidia-smi topo -m 2>/dev/null); then
-        topo=
-    fi
-    if [[ -z ${topo//[[:space:]]/} ]]; then
-        nccl_group_note='GPU 토폴로지 조회 실패 · 선택 순서대로 8장 이하 균등 분할'
-        _nccl_even_split "$all_csv"
-        return 0
-    fi
-    comps=$(awk -v sel="$all_csv" '
-        function find(a) { while (parent[a] != a) { parent[a] = parent[parent[a]]; a = parent[a] } return a }
-        BEGIN {
-            n = split(sel, selarr, /,/)
-            for (i = 1; i <= n; i++) { is_sel[selarr[i]] = 1; parent[selarr[i]] = selarr[i] }
-        }
-        $1 ~ /^GPU[0-9]+$/ && /GPU[0-9]+[[:space:]]+GPU[0-9]+/ && !hdr {
-            for (f = 1; f <= NF; f++) if ($f ~ /^GPU[0-9]+$/) col[substr($f, 4) + 0] = f
-            hdr = 1
-            next
-        }
-        hdr && $1 ~ /^GPU[0-9]+$/ {
-            r = substr($1, 4) + 0
-            if (!(r in is_sel)) next
-            rows++
-            for (c in col) {
-                if (c == r || !(c in is_sel)) continue
-                if ($(col[c] + 1) ~ /^(NV|PIX|PXB|PHB|NODE|AFF)/) {
-                    # 열 값은 행 라벨 토큰 하나만큼 밀린다: 헤더 필드 번호 + 1이 데이터 열 번호
-                    ra = find(r); rb = find(c)
-                    if (ra != rb) parent[ra] = rb
-                }
-            }
-        }
-        END {
-            if (!hdr) exit 2
-            if (rows != n) exit 1
-            for (i = 1; i <= n; i++) {
-                g = selarr[i]
-                if (seen[g]) continue
-                root = find(g)
-                line = ""
-                for (j = 1; j <= n; j++) {
-                    if (find(selarr[j]) == root) { line = line (line == "" ? "" : ",") selarr[j]; seen[selarr[j]] = 1 }
-                }
-                print line
-            }
-        }
-    ' <<< "$topo")
-    arc=$?
-    if (( arc )) || [[ -z ${comps//[[:space:]]/} ]]; then
-        nccl_group_note='GPU 토폴로지 파싱 실패 · 선택 순서대로 8장 이하 균등 분할'
-        _nccl_even_split "$all_csv"
-        return 0
-    fi
-    while IFS= read -r line; do
-        [[ -n $line ]] || continue
-        IFS=, read -ra ids <<< "$line"
-        if (( ${#ids[@]} == 1 )); then
-            isolated+="${isolated:+,}${ids[0]}"
-        elif (( ${#ids[@]} > 8 )); then
-            _nccl_even_split "$line"
-        else
-            nccl_groups+=("$line")
-        fi
-    done <<< "$comps"
-    if (( ${#nccl_groups[@]} == 0 )); then
-        nccl_group_note="NCCL 그룹(2장 이상·동일 토폴로지)을 만들 수 없음 · 고립 GPU ${isolated:-없음}"
-        return 1
-    fi
-    [[ -n $isolated ]] && nccl_group_note="고립 토폴로지 GPU ${isolated}는 그룹에서 제외"
-    return 0
-}
-
-# 그룹당 GPU 수를 8장 이하로 유지한다: k=ceil(n/8)개로 균등 분할해 nccl_groups에 추가한다.
-_nccl_even_split() {
-    local -a ids=()
-    IFS=, read -ra ids <<< "$1"
-    local n k base extra i start size part
-    # local 선언과 산술식 확정을 한 줄에 두면 확장 시점에 n이 아직 할당되지 않는다 — 분리한다
-    n=${#ids[@]}
-    k=$(( (n + 7) / 8 ))
-    (( k < 1 )) && k=1
-    base=$(( n / k )); extra=$(( n % k ))
-    start=0
-    for (( i=0; i<k; i++ )); do
-        size=$base
-        if (( i < extra )); then size=$(( base + 1 )); fi
-        part=$(IFS=,; echo "${ids[*]:start:size}")
-        nccl_groups+=("$part")
-        start=$(( start + size ))
-    done
-}
-
-collect_nccl_comparison() {
-    local raw=raw/28_nccl.log stdout="$run_dir/.nccl.stdout" stderr="$run_dir/.nccl.stderr"
-    local profile label rc summary routes report= status=collected
-    local group devices group_size gi ng=1 note= block id i
-    local -a settings run_settings gid=() ids=() uu=()
-    local -A gpu_uuid_of=()
-    : > "$run_dir/$raw"
-    if (( selected_gpu_count > 8 )); then
-        if ! nccl_plan_groups; then
-            write_result 28_nccl error "$nccl_group_note"
-            return 0
-        fi
-        ng=${#nccl_groups[@]}
-        note=$nccl_group_note
-        if [[ $burn_gpus != all && -n $burn_gpu_uuids ]]; then
-            IFS=, read -ra ids <<< "$burn_gpus"
-            IFS=, read -ra uu <<< "$burn_gpu_uuids"
-            for (( i=0; i<${#ids[@]} && i<${#uu[@]}; i++ )); do gpu_uuid_of[${ids[$i]}]=${uu[$i]}; done
-        fi
-    fi
-    for profile in default p2p; do
-        settings=(env -u CUDA_VISIBLE_DEVICES -u NCCL_P2P_DISABLE -u NCCL_P2P_LEVEL -u NCCL_DEBUG_FILE
-            NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,P2P,SHM,NET)
-        label='NCCL 기본 설정'
-        if [[ $profile == p2p ]]; then
-            settings+=(NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL=SYS)
-            label='NCCL P2P 활성 요청 (NCCL_P2P_DISABLE=0, NCCL_P2P_LEVEL=SYS)'
-        fi
-        # 계획된 그룹이 하나라도 있으면 (고립 GPU가 제외됐어도) 그룹 기준으로 실행한다.
-        if (( selected_gpu_count <= 8 )); then
-            if [[ -n $burn_gpu_uuids ]]; then settings+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
-            printf '%s · GPU %s장 · 대상 %s\n' "$label" "$selected_gpu_count" "$burn_gpus" >&2
-            rc=0
-            run_command_live 600 "$stdout" "$stderr" "${settings[@]}" "$nccl" \
-                -b 128M -e 4G -f 2 -g "$selected_gpu_count" || rc=$?
-            {
-                printf '\n=== %s · 종료 코드 %s ===\n' "$label" "$rc"
-                cat -- "$stdout" "$stderr"
-            } >> "$run_dir/$raw"
-            if ! summary=$(nccl_view < "$stdout") || (( rc )); then
-                status=error
-                summary+=$'\n실행 또는 결과 검증 오류 · 원본 로그 확인'
-            fi
-    routes=$(awk '
-                match($0,/ via (P2P|SHM|NET)([\/][^[:space:]]*)?/) {
-                    route=substr($0,RSTART+5,RLENGTH-5)
-                    if (!(route in count)) order[++n]=route
-                    count[route]++
-                }
-                END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
-            ' "$stdout" "$stderr")
-            report+="${report:+$'\n\n'}$label · 대상 $burn_gpus · GPU $selected_gpu_count장 · 종료 코드 $rc"
-            report+=$'\n'"실제 통신 경로: ${routes:-확인 가능한 경로 로그 없음}"
-            report+=$'\n'"$summary"
-            continue
-        fi
-        printf '%s · 선택 GPU %s장 (%s) · 토폴로지 그룹 %s개\n' "$label" "$selected_gpu_count" "$burn_gpus" "$ng" >&2
-        if [[ -n $note ]]; then printf '%s\n' "$note" >&2; fi
-        report+="${report:+$'\n\n'}$label · 선택 GPU $selected_gpu_count장 ($burn_gpus) · 토폴로지 그룹 $ng개${note:+ · $note}"
-        for (( gi=0; gi<ng; gi++ )); do
-            IFS=, read -ra gid <<< "${nccl_groups[$gi]}"
-            devices=
-            for id in "${gid[@]}"; do devices+="${devices:+,}${gpu_uuid_of[$id]:-$id}"; done
-            group_size=${#gid[@]}
-            run_settings=("${settings[@]}" "CUDA_VISIBLE_DEVICES=$devices")
-            printf '[그룹 %s/%s] GPU %s · %s장\n' "$(( gi + 1 ))" "$ng" "$devices" "$group_size" >&2
-            rc=0
-            run_command_live 600 "$stdout" "$stderr" "${run_settings[@]}" "$nccl" \
-                -b 128M -e 4G -f 2 -g "$group_size" || rc=$?
-            {
-                printf '\n=== %s · 그룹 %s/%s · GPU %s · 종료 코드 %s ===\n' \
-                    "$label" "$(( gi + 1 ))" "$ng" "$devices" "$rc"
-                cat -- "$stdout" "$stderr"
-            } >> "$run_dir/$raw"
-            if ! summary=$(nccl_view < "$stdout") || (( rc )); then
-                status=error
-                summary+=$'\n실행 또는 결과 검증 오류 · 원본 로그 확인'
-            fi
-    routes=$(awk '
-                match($0,/ via (P2P|SHM|NET)([\/][^[:space:]]*)?/) {
-                    route=substr($0,RSTART+5,RLENGTH-5)
-                    if (!(route in count)) order[++n]=route
-                    count[route]++
-                }
-                END {for(i=1;i<=n;i++) {route=order[i]; printf "%s%s (%d)", (i>1?", ":""),route,count[route]}}
-            ' "$stdout" "$stderr")
-            printf -v block '\n\n[그룹 %s/%s] GPU %s · %s장 · 종료 코드 %s\n실제 통신 경로: %s\n%s' \
-                "$(( gi + 1 ))" "$ng" "$devices" "$group_size" "$rc" \
-                "${routes:-확인 가능한 경로 로그 없음}" "$summary"
-            report+=$block
-        done
-    done
-    rm -f -- "$stdout" "$stderr"
-    write_result 28_nccl "$status" "$report" "$raw"
-}
 # CPU 부하: RAM 시험과 같은 도구(stress-ng)로, RAM 워커가 쓰는 코어를 뺀 나머지 코어에 행렬곱 부하.
 # stress-ng가 없으면 예전처럼 stress -c 코어 수.
 cpu_test_command() {
@@ -224,7 +12,7 @@ cpu_test_command() {
     else
         cpu_workers=$cores
         cpu_tool=stress
-        cpu_load=(stress -c "$cpu_workers" -t "$burn_seconds")
+        cpu_load=(stress -v -c "$cpu_workers" -t "$burn_seconds")
     fi
 }
 
@@ -244,8 +32,27 @@ memory_test_command() {
         mem=(stress-ng --vm "$memory_workers" --vm-bytes "$((memory_worker_mib * memory_workers))M" --vm-keep --vm-method all --verify --metrics-brief)
     else
         memory_tool=stress
-        mem=(stress --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep)
+        mem=(stress -v --vm "$memory_workers" --vm-bytes "${memory_worker_mib}M" --vm-keep)
     fi
+}
+
+# stress-ng의 첫 수치는 bogo ops. 구형 stress는 해당 워커와 실제 경과 시간이 있는 완료 기록을 함께 확인한다.
+stress_load_recorded() {
+    local log=$1 tool=$2 kind=$3
+    [[ -s $log ]] || return 1
+    LC_ALL=C awk -v tool="$tool" -v kind="$kind" '
+        tool=="stress-ng" {
+            if (sub(/^stress-ng: +(metrc|info): +\[ *[0-9]+\] +/, "") &&
+                $1==kind && $2~/^[0-9]+$/ && $2+0>0) ops=1
+            next
+        }
+        /^stress: dbug:/ && index($0, "hog" kind " worker ") && /forked/ {worker=1}
+        /^stress: info:/ && /successful run completed in [1-9][0-9]* *s/ {complete=1}
+        END {exit !(ops || (worker && complete))}' "$log"
+}
+
+stress_failure_recorded() {
+    grep -Eq '^stress-ng: +(fail:|.*\] +failed: +[1-9])|^stress: error:' "$1"
 }
 
 memory_test_view() {
@@ -338,7 +145,7 @@ temperatures() {
         if [[ -s $work/gpu-idle.csv ]]; then cat "$work/gpu-idle.csv"; else printf '확인 불가\n'; fi
     fi
     printf 'CPU 유휴 (°C)\n'
-    awk '/^(Tctl|Package id [0-9]+):/ {print; n++} END {if (!n) print "확인 불가"}' "$work/cpu-idle.log"
+    cpu_sensor_temps "$work/cpu-idle.log" || printf '확인 불가\n'
     if [[ ! -s $work/temperatures.csv && ! -s $work/gadget-burn.csv ]]; then
         printf '최대 온도: 확인 가능한 CSV 값 없음\n'
         return 1
@@ -399,12 +206,15 @@ gadget_performance() {
             if (util ~ /^[0-9]+(\.[0-9]+)?$/ && (!(id in peak) || util+0>peak[id])) peak[id]=util+0
         }
         END {
+            # 대상 일부만 측정된 경우에도 부하 시작 증거는 남긴다.
+            if (!n) exit 1
             if (targets=="all") {
-                if (n!=detected) exit 1
+                if (n!=detected) exit 10
             } else {
                 expected=split(targets, ids, ",")
-                if (n!=expected) exit 1
-                for (i=1; i<=expected; i++) if (!(ids[i] in count)) exit 1
+                for (i=1; i<=expected; i++) if (ids[i] in count) matched++
+                if (!matched) exit 1
+                if (n!=expected || matched!=expected) exit 10
             }
             print "GPU | 평균 TFLOPS | 최대 사용률 (%)"
             for (i=1; i<=n; i++) {
@@ -433,6 +243,27 @@ wait_for_burn_process() {
     return "$rc"
 }
 
+nvidia_idle_safe() {
+    local prefix=$1
+    local -a query=(nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits)
+    if [[ $burn_gpus != all ]]; then query+=(-i "$burn_gpus"); fi
+    run_command 30 "$prefix.csv" "$prefix.stderr" "${query[@]}" || return 1
+    awk -F, -v limit="$gpu_temp_limit" -v targets="$burn_gpus" -v expected="$selected_gpu_count" '
+        {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2)
+            if (NF!=2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+([.][0-9]+)?$/ || $2+0>=limit || $1 in safe) exit 1
+            safe[$1]=1
+        }
+        END {
+            if (expected<1 || length(safe)!=expected) exit 1
+            if (targets!="all") {
+                n=split(targets, ids, ",")
+                for (i=1; i<=n; i++) if (!(ids[i] in safe)) exit 1
+            }
+        }' "$prefix.csv"
+}
+
 # run_burnin <nvidia 0/1> "<NVIDIA 외 가속기 벤더 id>"
 # CPU·RAM·NVMe·NVIDIA 부하와 다른 가속기 부하(어댑터 burn_start)를 동시에 시작하고, 온도 감시·대시보드를 공통으로 붙인다.
 run_burnin() {
@@ -442,7 +273,7 @@ run_burnin() {
     local burn_output_fd burn_output_pid dash=0 dash_pid=
     local burn_rc=0 cpu_rc=0 mem_rc=0 disk_rc=0 status=collected delay extra=
     local profile='CPU + RAM' disk_result='생략' mem_result='생략' ram_plan memory_status gpu_target='생략'
-    local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads=() thermal_watchers=() burn_args=(--skip-version-check)
+    local -a burn_command=(env -u CUDA_VISIBLE_DEVICES) raw_files workloads=() thermal_watchers=()
     if [[ -e $work || -L $work ]]; then
         [[ -d $work && ! -L $work ]] || return 2
         previous=$(mktemp -d -- "$run_dir/burnin-previous.XXXXXXXX") || return
@@ -465,31 +296,18 @@ run_burnin() {
         mem_result='가속기 단독 모드에서 생략'
         disk_result=$mem_result
         ram_plan='CPU·RAM·디스크 부하 생략'
-        burn_args+=(--no-cpu)
     else
         ram_plan=$(memory_plan_summary)
     fi
     timestamp > "$work/idle-measured-at.txt"
     if (( nvidia )); then
-        run_command 30 "$work/gpu-idle.csv" "$work/gpu-idle.stderr" \
-            nvidia-smi --query-gpu=index,temperature.gpu --format=csv,noheader,nounits || :
-    fi
-    if (( nvidia && gpu_temp_limit < 75 )) && ! awk -F, -v limit="$gpu_temp_limit" \
-        -v targets="$burn_gpus" -v detected="$available_gpu_count" '
-        {
-            gsub(/[[:space:]]/, "", $1); gsub(/[[:space:]]/, "", $2)
-            if ($1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $2+0<limit) safe[$1]=1
-        }
-        END {
-            if (targets=="all") exit length(safe)!=detected
-            n=split(targets, ids, ",")
-            for (i=1; i<=n; i++) if (!(ids[i] in safe)) exit 1
-        }' "$work/gpu-idle.csv"; then
-        idle_check_failed=1
-        write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
-        if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
-        write_result 27_disk_test not_collected 'GPU 유휴 온도 확인 실패 · NVMe 부하 시작 전 중단'
-        return 0
+        if ! nvidia_idle_safe "$work/gpu-idle"; then
+            idle_check_failed=1
+            write_result 25_burnin error "대상 GPU의 유휴 온도가 ${gpu_temp_limit}°C 미만인지 확인할 수 없어 버닝을 시작하지 않았습니다." burnin/gpu-idle.csv
+            if (( burn_cpu )); then write_result 26_memory_test not_collected '동시 버닝 시작 전 중단'; fi
+            write_result 27_disk_test not_collected 'GPU 유휴 온도 확인 실패 · NVMe 부하 시작 전 중단'
+            return 0
+        fi
     fi
     run_command 30 "$work/cpu-idle.log" "$work/cpu-idle.stderr" sensors || :
     printf 'measured_at\tphase\tsensor\ttemperature_c\n' > "$work/dimm-temperatures.tsv"
@@ -504,7 +322,7 @@ run_burnin() {
         burn_command+=("OUT_ROOT=$work")
         if [[ -n $burn_gpu_uuids ]]; then burn_command+=("CUDA_VISIBLE_DEVICES=$burn_gpu_uuids"); fi
         if [[ -n $gadget_dir ]]; then burn_command+=("BURN_DIR=$gadget_dir"); fi
-        burn_command+=("$burnin" "$burn_seconds" 5 "${burn_args[@]}")
+        burn_command+=("$burnin" "$burn_seconds" 5 --skip-version-check --no-cpu)
     fi
     if (( ${nvme_burn:-0} )) && ! write_nvme_burn_jobs "$work/nvme.fio"; then
         clean_scratch
@@ -538,7 +356,7 @@ run_burnin() {
         active+=("$burn_pid")
         workloads+=("$burn_pid")
     fi
-    if (( burn_cpu )) && { (( ! nvidia )) || [[ -z $burnin ]]; }; then
+    if (( burn_cpu )); then
         cpu_test_command
         if [[ $cpu_tool == stress-ng && ${memory_tool:-} == stress-ng ]]; then
             # CPU 행렬곱 + RAM 검증을 stress-ng 프로세스 하나로 돌린다 (로그는 memory.log 하나)
@@ -565,7 +383,7 @@ run_burnin() {
     if (( ${nvme_burn:-0} )); then
         # 읽기 전용 프로필이면 fio --readonly: 프로필에 쓰기·trim이 섞여 있어도 fio가 실행을 거부해 원시 장치를 보호한다
         local -a fio_safety=()
-        profile+=" + NVMe ${#nvme_mounts[@]}개"; if fio_profile_read_only; then profile+=" (읽기 전용)"; fio_safety=(--readonly); fi
+        profile+=" + NVMe ${#nvme_mounts[@]}개"; if (( fio_readonly )); then profile+=" (읽기 전용)"; fio_safety=(--readonly); fi
         LC_ALL=C timeout -k 5 "$((burn_seconds+300))" "${fio_bin:-fio}" "${fio_safety[@]}" --output-format=json "$work/nvme.fio" \
             </dev/null > "$work/disk.json" 2> "$work/disk.stderr" &
         disk_pid=$!
@@ -622,7 +440,6 @@ run_burnin() {
         npu_rc=0
         wait_for_burn_process "${npu_pid[$vendor]}" || npu_rc=$?
         npu_status[$vendor]=$npu_rc
-        burn_ran=1
     done
     finished=$(timestamp)
     cpu_throttle_counts > "$work/cpu-throttle-load.txt" || :
@@ -636,26 +453,57 @@ run_burnin() {
     active=()
 
     if (( burn_rc || cpu_rc || mem_rc || disk_rc )); then status=error; fi
-    if (( ${dependency_failed:-0} )); then status=error; fi
     if [[ -n ${accel_skip_notes:-} ]]; then
+        status=error
         extra+=$'\n'"$accel_skip_notes"
         printf '%s\n' "$accel_skip_notes" >&2
     fi
+    if [[ -n $cpu_pid ]]; then
+        local cpu_log="$work/cpu.log"
+        if [[ $cpu_pid == "$mem_pid" ]]; then cpu_log="$work/memory.log"; fi
+        if stress_load_recorded "$cpu_log" "$cpu_tool" cpu; then
+            burn_ran=1
+        else
+            status=error
+            extra+=$'\nCPU 부하 실행 기록 미확인'
+        fi
+        if stress_failure_recorded "$cpu_log"; then status=error; fi
+    fi
     if [[ -n $mem_pid ]]; then
         memory_status=collected
-        if (( mem_rc || thermal_abort )); then memory_status=error; fi
-        write_result 26_memory_test "$memory_status" "$(memory_test_view "$mem_rc")" burnin/memory.log
+        local memory_report
+        memory_report=$(memory_test_view "$mem_rc")
+        if stress_load_recorded "$work/memory.log" "$memory_tool" vm; then
+            burn_ran=1
+        else
+            memory_status=error
+            memory_report+=$'\nRAM 부하 실행 기록 미확인'
+            extra+=$'\nRAM 부하 실행 기록 미확인'
+        fi
+        if (( mem_rc || thermal_abort )) || stress_failure_recorded "$work/memory.log"; then memory_status=error; fi
+        if [[ $memory_status == error ]]; then
+            status=error
+            if (( burn_cancelled && ! thermal_abort )); then memory_status=not_collected; fi
+        fi
+        write_result 26_memory_test "$memory_status" "$memory_report" burnin/memory.log
     fi
     if (( nvidia )) && [[ -z $burnin ]]; then
         if data=$(gadget_performance "$work/gadget-burn.csv"); then
+            burn_ran=1
             extra+=$'\n'"$data"
         else
+            if (( $? == 10 )); then burn_ran=1; fi
             status=error
             extra+=$'\nGPU 성능값 미수집 · gadget-burn 원본 확인'
         fi
-    elif (( nvidia )) && grep -q 'GPU 성능값 없음' "$work/burn.log"; then
-        status=error
-        extra=$'\nGPU 성능값 미수집 · 번인 원본 확인'
+    elif (( nvidia )); then
+        if grep -Eiq '(^|[^0-9.])0*[1-9][0-9]*(\.[0-9]+)?[[:space:]]*[TGM]FLOPS|[TGM]FLOPS[[:space:]:=]+[1-9]' "$work/burn.log" &&
+            ! grep -q 'GPU 성능값 없음' "$work/burn.log"; then
+            burn_ran=1
+        else
+            status=error
+            extra+=$'\nGPU 성능값 미수집 · 번인 원본 확인'
+        fi
     fi
     raw_files=("$work/cpu-idle.stderr")
     if (( nvidia )); then raw_files+=("$work/burn.log" "$work/gpu-idle.stderr"); fi
@@ -669,7 +517,6 @@ run_burnin() {
             extra+=$'\n과열로 부하를 종료했습니다. 온도 기록 저장 실패.'
         fi
     fi
-    if (( burn_rc == 0 || thermal_abort || burn_cancelled )) || [[ -s $work/gadget-burn.csv ]]; then burn_ran=1; fi
     if [[ -s $work/thermal-monitor.log ]]; then raw_files+=("$work/thermal-monitor.log"); fi
     if [[ -n $disk_pid ]]; then
         disk_result=$disk_rc
@@ -678,6 +525,7 @@ run_burnin() {
             extra+=$'\n디스크 동시 부하 종료 · 온도 한계 도달'
             write_result 27_disk_test error 'NVMe 동시 부하 종료 · 온도 한계 도달' burnin/disk.json
         elif (( disk_rc == 0 )) && data=$(nvme_burn_view < "$work/disk.json" 2>/dev/null); then
+            burn_ran=1
             printf '[동시 디스크 부하]\n%s\n' "$data" >&2
             extra+=$'\n'"$data"
             write_result 27_disk_test collected "$data" burnin/disk.json
@@ -696,8 +544,7 @@ run_burnin() {
     fi
     if ! thermal=$(temperatures "$work" "$nvidia"); then status=error; fi
     thermal+=$'\n\n'"$(cpu_clock_summary "$work")"$'\n'"$(dimm_summary "$work")"
-    if { (( nvidia )) && [[ ! -s $work/gpu-idle.csv ]]; } ||
-        ! grep -Eq '^(Tctl|Package id [0-9]+):' "$work/cpu-idle.log"; then
+    if ! cpu_sensor_temps "$work/cpu-idle.log" >/dev/null; then
         status=error
     fi
     {
@@ -724,8 +571,11 @@ run_burnin() {
         "$release_type" "$profile" "$gpu_target" "$burn_seconds" "$gpu_result" "$mem_result" "$disk_result" \
         "$ram_plan" "$thermal" "$extra")" raw/25_burnin.log
     for vendor in $npu_vendors; do
-        accel_call "$vendor" burn_finish "$run_dir" "${npu_status[$vendor]:-2}" 1 || :
+        if ! accel_call "$vendor" burn_finish "$run_dir" "${npu_status[$vendor]:-2}" 1; then
+            update_manifest '.items["25_burnin"].status="error"'
+        fi
     done
+    if (( ! burn_ran )); then update_manifest '.items["25_burnin"].status="error"'; fi
 }
 
 record_idle_cooldown() {
@@ -920,10 +770,10 @@ publish_burnin_temperatures() (
 )
 
 run_stress_tests() {
-    local thermal_abort=0 idle_check_failed=0 burn_ran=0 nvidia=0 primary_burn=0 burn_cancelled=0 npu_vendors= accel_skip_notes=
+    local thermal_abort=0 idle_check_failed=0 burn_ran=0 burn_cancelled=0
     local -a mem=()
     if (( ! nvme_burn )); then
-        if [[ $burning == full ]]; then
+        if (( plan_nvme )); then
             write_result 27_disk_test not_collected '시험 가능한 NVMe 동시 부하 대상 없음'
         else
             write_result 27_disk_test not_collected "NVMe 동시 부하 생략 · $burning"
@@ -934,100 +784,52 @@ run_stress_tests() {
     else
         write_result 26_memory_test not_collected "RAM 부하 생략 · $burning"
     fi
-    # 감지된 가속기는 벤더와 관계없이 모두 같은 버닝에 넣는다 (예: NVIDIA + RNGD 혼합 장비).
-    # 한 벤더를 돌릴 수 없으면 그 벤더만 빼고, 사유는 25_burnin에 남긴다.
-    if (( burn_gpu )); then
-        local vendor note
-        for vendor in $(accel_present); do
-            if [[ $vendor == nvidia ]]; then
-                if [[ -n $gpu_burn_skip_reason ]]; then
-                    accel_skip_notes+="${accel_skip_notes:+$'\n'}$gpu_burn_skip_reason"
-                else
-                    nvidia=1
-                fi
-                continue
-            fi
-            if [[ -n ${unavailable_vendors[$vendor]:-} ]]; then
-                accel_skip_notes+="${accel_skip_notes:+$'\n'}${unavailable_vendors[$vendor]}"
-                continue
-            fi
-            if ! accel_call "$vendor" burn_tool_ready; then
-                note="$(accel_call "$vendor" label) 버닝 도구가 없어 이 장치의 버닝을 생략했습니다."
-                printf '%s\n' "$note" >&2
-                accel_skip_notes+="${accel_skip_notes:+$'\n'}$note"
-                continue
-            fi
-            npu_vendors+="$vendor "
-        done
-        printf '버닝 대상 가속기 · %s\n' "$( { (( nvidia )) && printf 'NVIDIA '; for vendor in $npu_vendors; do printf '%s ' "$(accel_call "$vendor" label)"; done; } )" >&2
-    fi
-    trap cancel_burn INT
-    if (( nvidia || burn_cpu || nvme_burn )) || [[ -n ${npu_vendors// /} ]]; then
-        run_burnin "$nvidia" "$npu_vendors"
-        primary_burn=1
+    if (( burn_nvidia || burn_cpu || nvme_burn || ${#burn_npus[@]} )); then
+        trap cancel_burn INT
+        run_burnin "$burn_nvidia" "${burn_npus[*]}"
         clean_scratch
+        trap stop_run INT
+        if (( burn_ran )); then update_manifest '.items["25_burnin"].started=true'; fi
+        if (( burn_cancelled )); then
+            printf '\nCtrl-C로 버닝 취소 · 중단 시점까지의 원본 로그 보존\n' >> "$run_dir/25_burnin.log"
+            update_manifest '.items["25_burnin"] += {status:"not_collected",cancelled:true}'
+        fi
+        record_idle_cooldown
+        if [[ $mode != burn ]] && (( burn_ran )); then
+            publish_burnin_temperatures || printf '버닝 온도 CSV를 첨부 폴더에 저장하지 못했습니다. %s\n' "$run_dir" >&2
+        fi
+    elif [[ -n $accel_skip_notes ]]; then
+        write_result 25_burnin error "$accel_skip_notes"
+    else
+        write_result 25_burnin not_collected '번인 생략 · off'
     fi
-    if (( ! primary_burn )); then
-        write_result 25_burnin not_collected "${accel_skip_notes:-실행 가능한 부하 대상 없음} · $burning"
-    fi
-    trap stop_run INT
-    if (( burn_cancelled )); then
-        printf '\nCtrl-C로 버닝 취소 · 중단 시점까지의 원본 로그 보존\n' >> "$run_dir/25_burnin.log"
-        update_manifest '.items["25_burnin"] += {status:"not_collected",cancelled:true}'
-    fi
-    record_idle_cooldown
-    if [[ $inspection_type == software ]] && (( ! burn_phase_only && primary_burn )); then
-        publish_burnin_temperatures || printf '버닝 온도 CSV를 첨부 폴더에 저장하지 못했습니다. %s\n' "$run_dir" >&2
-    fi
-    if [[ $inspection_type == hardware ]]; then
-        write_result 28_nccl not_collected 'NCCL은 소프트웨어 검수에서 실행합니다.'
-    elif (( burn_phase_only )); then
-        write_result 28_nccl not_collected '단독 번인 및 초기검수에서는 NCCL 시험 생략'
+    if [[ -n $nccl_skip_reason ]]; then
+        write_result 28_nccl not_collected "$nccl_skip_reason"
     elif (( thermal_abort )); then
         write_result 28_nccl not_collected '버닝 온도 한계에 도달해 NCCL을 생략했습니다.'
     elif (( idle_check_failed )); then
         write_result 28_nccl not_collected '버닝 시작 전 유휴 온도 확인 실패로 NCCL을 생략했습니다.'
-    elif [[ $burning == cpu-only ]]; then
-        write_result 28_nccl not_collected 'cpu-only 프로필에서 NCCL 생략'
-    elif ! has_accelerator nvidia; then
-        write_result 28_nccl not_collected 'NVIDIA NCCL 시험 대상 없음'
-    elif (( ! install_nccl )) && [[ ! -x $nccl ]]; then
-        write_result 28_nccl not_collected 'NCCL 미설치 옵션(--no-cuda/--no-nccl)으로 NCCL 시험 생략'
-    elif (( selected_gpu_count >= 2 )); then
-        if [[ -x $nccl ]]; then
-            collect_nccl_comparison
-        else
-            write_result 28_nccl error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
-        fi
+    elif [[ -n $nccl_error || ! -f $nccl || ! -x $nccl ]]; then
+        write_result 28_nccl error "${nccl_error:-NCCL 실행 파일을 확인하세요.}"
+    elif ! nvidia_idle_safe "$run_dir/raw/28_nccl-gpu-idle"; then
+        write_result 28_nccl error "대상 GPU 유휴 온도가 ${gpu_temp_limit}°C 이상이거나 측정값을 확인할 수 없어 NCCL을 시작하지 않았습니다. 조회 오류: raw/28_nccl-gpu-idle.stderr" raw/28_nccl-gpu-idle.csv
     else
-        write_result 28_nccl not_collected "NCCL 시험에는 GPU 2개 이상 필요 · 선택 ${selected_gpu_count}개"
+        collect_nccl_comparison
     fi
 }
 
 workload_only() {
-    local failed= id=25_burnin
-    if [[ $mode == nccl ]]; then id=28_nccl; fi
+    local failed
     stage test_prepare
-    if ! record_accelerators || ! prepare_tests; then
-        write_result "$id" not_collected '대상 또는 준비 오류 · 00_prepare 확인'
+    if ! inspect_targets || ! prepare_tests; then
         finish_independent_result
         stage blocked
         return 2
     fi
+    record_test_plan || return 2
     stage tests
-    if [[ $mode == nccl ]]; then
-        if ! has_accelerator nvidia || (( selected_gpu_count < 2 )) || [[ ! -x $nccl ]]; then
-            write_result 28_nccl error 'NCCL에는 사용 가능한 NVIDIA GPU 2개 이상과 all_reduce_perf가 필요합니다.'
-        else
-            collect_nccl_comparison
-        fi
-    else
-        run_stress_tests
-    fi
+    run_stress_tests
     failed=$(inspection_failed_tests) || return 2
-    if ! jq -e --arg id "$id" '.items[$id].status=="collected"' "$manifest" >/dev/null; then
-        failed=${failed:-$id}
-    fi
     finish_independent_result
     if [[ -n $failed ]]; then
         update_manifest --arg failed "$failed" '.failed_tests=$failed'

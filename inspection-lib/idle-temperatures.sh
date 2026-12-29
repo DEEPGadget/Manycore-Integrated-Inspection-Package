@@ -17,7 +17,10 @@ idle_linux_temperatures() {
             nvme) category=NVMe ;;
             jc42|spd5118|ee1004) category=DIMM ;;
             mlx5*|mlx4*|mlxsw*|hfi1*) category=InfiniBand ;;
-            amdgpu|nouveau) category=GPU ;;
+            amdgpu|nouveau|nvidia*)
+                # hwmon 번호는 nvidia-smi 인덱스와 대응하지 않는다.
+                [[ ${burn_gpus:-all} == all ]] || continue
+                category=GPU ;;
             tenstorrent*) category=NPU; chip=tenstorrent ;;
             drivetemp) category=Storage ;;
             *) if declare -F accel_hwmon_vendor >/dev/null && accel_hwmon_vendor "$chip" >/dev/null; then category=NPU; fi ;;
@@ -121,14 +124,17 @@ idle_nvme_smart_temperatures() {
 
 idle_bmc_temperatures() {
     ipmi_sensor_read 30 2>/dev/null | ipmi_sensor_rows |
-        awk -F '\t' -v OFS='\t' -v unit="$ipmi_celsius" '
+        awk -F '\t' -v OFS='\t' -v unit="$ipmi_celsius" -v selection="${burn_gpus:-all}" '
             {
                 if ($3 !~ unit) next
                 sensor=tolower($1)
                 category="System"
                 if (sensor ~ /dimm|memory|ddr/) category="DIMM"
                 else if (sensor ~ /cpu|processor/) category="CPU"
-                else if (sensor ~ /gpu/) category="GPU"
+                else if (sensor ~ /gpu/) {
+                    if (selection!="all") next
+                    category="GPU"
+                }
                 else if (sensor ~ /nvme/) category="NVMe"
                 else if (sensor ~ /infiniband|connectx|mlx|hca|qsfp|osfp/) category="InfiniBand"
                 else if (sensor ~ /psu/) category="PSU"
@@ -176,6 +182,9 @@ collect_idle_temperatures() {
     rm -f -- "$directory"/{cpu,gpu,dimm,nvme,infiniband,npu,storage,psu,system}.csv || return 1
     started=$SECONDS
     printf '버닝 후 장비 유휴 온도 수집 · %s초 · %s\n' "$duration" "$directory" >&2
+    if [[ ${burn_gpus:-all} != all ]]; then
+        printf 'GPU 유휴 온도 · 선택한 NVIDIA %s번만 측정 (인덱스 미확인 BMC·hwmon 제외)\n' "$burn_gpus" >&2
+    fi
     if have ipmitool; then
         idle_temperature_loop "$directory" "$started" "$duration" 15 idle_bmc_temperatures &
         idle_readers+=("$!")

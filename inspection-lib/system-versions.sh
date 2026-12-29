@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/raid.sh"
+source "$(dirname -- "${BASH_SOURCE[0]}")/package-origins.sh"
 
 version_row() {
     local label=$1 missing=$2 output first_line
@@ -20,19 +21,12 @@ version_row() {
 }
 
 package_row() {
-    local label=$1 package version records
+    local label=$1 package version
     shift
     for package in "$@"; do
-        if command -v dpkg-query >/dev/null; then
-            records=$(dpkg-query -W -f='${db:Status-Status}\t${Version}\n' "$package" 2>/dev/null) || continue
-            version=$(awk -F '\t' '$1=="installed" && !found++ {print $2}' <<< "$records")
-        elif command -v rpm >/dev/null; then
-            version=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' "$package" 2>/dev/null) || continue
-        else
-            return 0
-        fi
+        version=$(awk -F '\t' -v name="$package" '$1==name {print $3; exit}' <<< "$packages")
         if [[ -n $version ]]; then
-            printf '%s | %s\n' "$label" "${version%%$'\n'*}"
+            printf '%s | %s\n' "$label" "$version"
             return 0
         fi
     done
@@ -74,8 +68,12 @@ if command -v "$nvcc" >/dev/null; then
     fi
 fi
 version_row 'NVIDIA Container Toolkit' '' nvidia-ctk --version
-package_row 'NCCL' libnccl2 libnccl
-package_row 'Furiosa SMI' furiosa-smi
-package_row 'Tenstorrent SMI' tt-smi
+if packages=$(installed_package_rows) && [[ -n $packages ]]; then
+    package_row 'NCCL' libnccl2 libnccl
+    package_row 'Furiosa SMI' furiosa-smi
+    package_row 'Tenstorrent SMI' tt-smi
+else
+    printf '패키지 DB | 확인 실패\n'
+fi
 
 if storcli_available; then version_row 'StorCLI' '' "$storcli64_path" -v; fi

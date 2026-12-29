@@ -18,22 +18,38 @@ write_bios_settings() {
     write_result 19_bios manual "$details"$'\n\n''BIOS 화면에서 ACS 및 Resizable BAR 설정을 확인하세요.' "$raw"
 }
 
+gpu_component_rows() {
+    awk -F ',[[:space:]]*' -v OFS='\t' '$1 ~ /^[0-9]+$/ && NF==12 {print "GPU",$5,$2,$3,""}'
+}
+
 # Optional hardware evidence for the inspection data export.
 capture_inspection_data_hardware() {
-    local gen fields board_data=raw/data-board-cpu.log
+    local gen fields board_data=raw/data-board-cpu.log gpu=$run_dir/raw/data-gpus.csv
     run_command 30 "$run_dir/$board_data" "$run_dir/raw/data-board-cpu.stderr" dmidecode -t 0,2,4 || :
     write_bios_settings "$board_data"
     if ! has_accelerator nvidia; then return 0; fi
     for gen in pcie.link.gen.gpucurrent pcie.link.gen.current; do
         fields="index,name,serial,uuid,pci.bus_id,vbios_version,temperature.gpu,$gen,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,ecc.errors.uncorrected.aggregate.total"
-        if run_command 30 "$run_dir/raw/data-gpus.csv" "$run_dir/raw/data-gpus.stderr" \
-            nvidia-smi "--query-gpu=$fields" --format=csv,noheader && [[ -s $run_dir/raw/data-gpus.csv ]]; then break; fi
+        if run_command 30 "$gpu" "$run_dir/raw/data-gpus.stderr" \
+            nvidia-smi "--query-gpu=$fields" --format=csv,noheader && [[ -n $(gpu_component_rows < "$gpu") ]]; then
+            break
+        fi
+        # A failed fallback must not erase readable devices from the first attempt.
+        if [[ $gen == pcie.link.gen.gpucurrent ]]; then
+            mv -fT -- "$gpu" "$gpu.partial" || return
+        elif [[ -z $(gpu_component_rows < "$gpu") && -s $gpu.partial ]]; then
+            mv -fT -- "$gpu.partial" "$gpu" || return
+        fi
     done
     run_command 30 "$run_dir/raw/data-gpu-topo.txt" "$run_dir/raw/data-gpu-topo.stderr" nvidia-smi topo -m || :
     run_command 30 "$run_dir/raw/data-nvlink.txt" "$run_dir/raw/data-nvlink.stderr" nvidia-smi nvlink -s || :
 }
 
 inspection_component_rows() {
+    raw_component_rows | normalize_component_serials
+}
+
+raw_component_rows() {
     local path="$run_dir/raw/data-board-cpu.log"
     if [[ -s $path ]]; then
         awk -F ': ' -v OFS='\t' '
@@ -53,27 +69,15 @@ inspection_component_rows() {
             END{emit()}' "$path"
     fi
     if [[ -s $run_dir/raw/06_memory.log ]]; then
-        awk -F ': ' -v OFS='\t' '
-            function emit() {
-                if (size ~ /^[0-9]+ [MG]B$/) print "DIMM", (bank=="" ? slot : bank " / " slot), size " " vendor " " part, sn, speed
-                slot=bank=size=vendor=part=sn=speed=""
-            }
-            /^Memory Device$/ {emit()}
-            /^[[:space:]]+Locator:/ {slot=$2}
-            /^[[:space:]]+Bank Locator:/ {bank=$2}
-            /^[[:space:]]+Size:/ {size=$2}
-            /^[[:space:]]+Manufacturer:/ {vendor=$2}
-            /^[[:space:]]+Part Number:/ {part=$2}
-            /^[[:space:]]+Serial Number:/ {sn=$2}
-            /^[[:space:]]+Configured Memory Speed:/ {speed=$2}
-            END{emit()}' "$run_dir/raw/06_memory.log"
+        dimm_rows < "$run_dir/raw/06_memory.log" | awk -F '\t' -v OFS='\t' '
+            {print "DIMM", ($2=="" ? $1 : $2 " / " $1), $3 " " $6 " " $7, $4, $5}'
     fi
     if [[ -s $run_dir/raw/07_storage.log ]]; then
         jq -r '.blockdevices[] | select(.type=="disk") |
             ["Storage",.name,(.model // "-"),(.serial // ""),(.size|tostring)] | join("\t")' "$run_dir/raw/07_storage.log" 2>/dev/null || :
     fi
     if [[ -s $run_dir/raw/data-gpus.csv ]]; then
-        awk -F ',[[:space:]]*' -v OFS='\t' '$1 ~ /^[0-9]+$/ && NF==12 {print "GPU",$5,$2,$3,""}' "$run_dir/raw/data-gpus.csv"
+        gpu_component_rows < "$run_dir/raw/data-gpus.csv"
     fi
     # raw/10_other_pci.log는 lspci 원문이다. 표는 기존 제외 규칙을 적용한 보고서에서 읽는다.
     path="$run_dir/10_other_pci.log"
@@ -93,16 +97,22 @@ inspection_component_rows() {
 # CPU 시리얼은 펌웨어가 SMBIOS에 제공할 때만 채운다. 원본 결측은 결과 상태에 남긴다.
 collect_component_serials() {
     local raw=raw/35_component_serials.log rows missing= status=collected table
-    rows=$(inspection_component_rows) || rows=
-    [[ -s $run_dir/raw/data-board-cpu.log ]] || missing+='CPU·메인보드(data-board-cpu.log 없음) '
-    [[ -s $run_dir/raw/06_memory.log ]] || missing+='DIMM(06_memory.log 없음) '
-    [[ -s $run_dir/raw/07_storage.log ]] || missing+='Storage(07_storage.log 없음) '
-    if has_accelerator nvidia && [[ ! -s $run_dir/raw/data-gpus.csv ]]; then
-        missing+='GPU(data-gpus.csv 없음) '
+    rows=$(inspection_component_rows) || missing+='일부 원본 처리 실패 '
+    local categories
+    categories=$(cut -f1 <<< "$rows")
+    grep -Fxq CPU <<< "$categories" || missing+='CPU(data-board-cpu.log) '
+    grep -Fxq Mainboard <<< "$categories" || missing+='메인보드(data-board-cpu.log) '
+    grep -Fxq DIMM <<< "$categories" || missing+='DIMM(06_memory.log) '
+    if ! grep -Fxq Storage <<< "$categories" &&
+        ! jq -e '.blockdevices | type=="array" and all(.type!="disk")' "$run_dir/raw/07_storage.log" >/dev/null 2>&1; then
+        missing+='Storage(07_storage.log) '
+    fi
+    if has_accelerator nvidia && ! grep -Fxq GPU <<< "$categories"; then
+        missing+='GPU(data-gpus.csv) '
     fi
     if [[ -z $rows ]]; then
         write_result 35_component_serials error "부품 시리얼을 읽을 원본 로그가 없습니다.${missing:+ · 결측: ${missing% }}"
-        return 0
+        return
     fi
     table=$(
         printf '카테고리 | 위치 | 부품 | 시리얼 | 비고\n'
@@ -123,12 +133,10 @@ collect_component_serials() {
         status=error
     fi
     write_result 35_component_serials "$status" "$table" "$raw"
-    return 0
 }
 
 inspection_sections() {
-    local measured=$1 title item path
-    if (( ! measured )); then printf '측정 조건 · --no-load (유휴)\n'; fi
+    local title item path
     if [[ -s $run_dir/raw/data-board-cpu.log ]]; then
         printf '\n▌시스템 / 메인보드\n'
         awk -F ': ' '
@@ -155,9 +163,10 @@ inspection_sections() {
             sed -nE 's/.*(KMD|Driver) Version:[[:space:]]*([0-9.]+).*/   Driver  \2/p' "$path"
         fi
         if [[ $item == 06_memory && -s $run_dir/raw/06_memory.log ]]; then
-            awk '/^[[:space:]]+Size: [0-9]+ [MG]B$/ {
-                total+=$2*($3=="GB" ? 1024 : 1)
-            } END {if(total) printf "   Total  %g GB\n",total/1024}' "$run_dir/raw/06_memory.log"
+            dimm_rows < "$run_dir/raw/06_memory.log" | awk -F '\t' '
+                BEGIN {gb["KB"]=1/1048576; gb["MB"]=1/1024; gb["GB"]=1; gb["TB"]=1024}
+                {split($3,size," "); total+=size[1]*gb[size[2]]}
+                END {if(total) printf "   Total  %g GB\n",total}'
         fi
         if [[ $item == 12_pcie ]]; then
             awk -F '[[:blank:]]+[|][[:blank:]]+' '
@@ -171,7 +180,7 @@ inspection_sections() {
         if [[ $item == 13_network ]]; then
             awk -F '[[:blank:]]+[|][[:blank:]]+' 'tolower($2)=="up" {print "   " $1 " up " $3}' "$path"
         fi
-        cat -- "$path"
+        cat -- "$path" || return
     done <<'SECTIONS'
 CPU 정보	05_cpu
 Memory 정보	06_memory
@@ -233,8 +242,6 @@ export_inspection_data() (
     trap 'rm -rf -- "$work"' EXIT
     inspection_component_rows | jq -Rn '
         [inputs | split("\t") | select(length==5)
-         | if (.[3] | test("^(unknown|not specified|not available|none|n/a|\\[n/a\\]|0+)$"; "i"))
-           then .[3]="" else . end
          | {category:.[0],location:.[1],item:.[2],serial:.[3],note:.[4]}]
     ' > "$work/components" || return
     {
@@ -242,28 +249,32 @@ export_inspection_data() (
         jq -r '.[] | [.category,.location,.item,.serial,.note] | @csv' "$work/components"
     } > "$work/serials" || return
     inspection_sensor_csv > "$work/sensors" || return
-    if [[ -s $work/sensors ]]; then
-        inspection_sections 1 > "$work/report" || return
-    else
-        inspection_sections 0 > "$work/report" || return
-    fi
-    : > "$work/burn"
-    if [[ -r $run_dir/burnin/burn.log ]]; then cat -- "$run_dir/burnin/burn.log" > "$work/burn"; fi
+    inspection_sections > "$work/report" || return
+    : > "$work/burn" || return
+    if [[ -r $run_dir/burnin/burn.log ]]; then cat -- "$run_dir/burnin/burn.log" > "$work/burn" || return; fi
     for file in gpus.csv gpu-topo.txt nvlink.txt; do
         if [[ -r $run_dir/raw/data-$file ]]; then
-            cat -- "$run_dir/raw/data-$file" > "$work/$file"
+            cat -- "$run_dir/raw/data-$file" > "$work/$file" || return
         else
-            : > "$work/$file"
+            : > "$work/$file" || return
         fi
     done
-    jq --slurpfile components "$work/components" --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
+    jq -e --slurpfile components "$work/components" --rawfile serials_csv "$work/serials" --rawfile inspect_log "$work/report" \
         --rawfile sensor_csv "$work/sensors" --rawfile burn_log "$work/burn" \
         --rawfile gpu_detail_csv "$work/gpus.csv" --rawfile nvlink_topo "$work/gpu-topo.txt" \
         --rawfile nvlink_status "$work/nvlink.txt" --arg result_stage "$result_stage" '
         (if $result_stage!="" then .stage=$result_stage else . end) |
-        {components:$components[0], serials_csv:$serials_csv, inspect_log:$inspect_log, sensor_csv:$sensor_csv, burn_log:$burn_log,
+        .items["25_burnin"] as $burn |
+        # A legacy status alone does not prove a load actually started.
+        (if ($burn.started|type)=="boolean" then $burn.started
+         elif $sensor_csv!="" then true
+         elif $burn.status=="collected" or $burn.status=="error" or $burn.cancelled==true then null
+         else false end) as $started |
+        (if $started==false then "측정 조건 · --no-load (유휴)\n"
+         elif $started==null then "측정 조건 · 부하 실행 여부 확인 불가\n" else "" end) as $condition |
+        {components:$components[0], serials_csv:$serials_csv, inspect_log:($condition+$inspect_log), sensor_csv:$sensor_csv, burn_log:$burn_log,
          gpu_detail_csv:$gpu_detail_csv, nvlink_topo:$nvlink_topo, nvlink_status:$nvlink_status,
-         burned:($sensor_csv!=""), rc:(if .stage=="ready_for_review" then 0 elif .stage=="tests_failed" then 2 else null end),
+         burned:($started==true), rc:(if .stage=="ready_for_review" then 0 elif .stage=="tests_failed" then 2 else null end),
          inspection:{serial,case_id,hostname,inspection_type,release_type,started_at,finished_at,stage,items}}
         ' "$manifest" > "$work/inspection-data.json" || return
     mv -fT -- "$work/inspection-data.json" "$run_dir/inspection-data.json"
@@ -298,24 +309,75 @@ write_functest_files() (
 # Update the review path only after an archive has been exported successfully.
 publish_inspection_view() (
     local target=$1 destination="$case_dir/$inspection_type" work legacy=
+    local cross="$case_dir/cross-check.json" comparison=$2 final_stage=$3 link phase=prepare
+    [[ ! -e $cross || -L $cross ]] || return 1
     work=$(mktemp -d -- "$case_dir/.view.XXXXXXXX") || return
-    trap 'rm -f -- "$work/view"; rmdir -- "$work"' EXIT
+
+    restore_link() {
+        local backup="$work/${1##*/}"
+        if [[ -L $backup ]]; then
+            mv -fT -- "$backup" "$1"
+        elif [[ -L $1 ]]; then
+            rm -f -- "$1"
+        fi
+    }
+
+    finish_view() {
+        trap '' TERM INT
+        local failed=0
+        # stage atomically replaces the manifest before printing its progress line.
+        if [[ $phase == recording && -n ${manifest:-} ]] &&
+            jq -e --arg stage "$final_stage" '.stage == $stage' "$manifest" >/dev/null; then
+            phase=done
+        fi
+        if [[ $phase == switching || $phase == recording ]]; then
+            # A consumed staging link proves rename succeeded, even on interruption.
+            if [[ ! -L $work/view ]]; then restore_link "$destination" || failed=1; fi
+            if [[ ! -L $work/cross && ( -n $comparison || ! -L $cross ) ]]; then
+                restore_link "$cross" || failed=1
+            fi
+        fi
+        if [[ $phase != done && -n $legacy && -d $legacy/$inspection_type ]]; then
+            mv -T -- "$legacy/$inspection_type" "$destination" || failed=1
+        fi
+        if (( failed )); then
+            printf '검수 게시 복원 실패 · 복구 자료: %s %s\n' "$work" "$legacy" >&2
+            exit 1
+        fi
+        rm -f -- "$work/view" "$work/cross" "$work/$inspection_type" "$work/cross-check.json"
+        rmdir -- "$work"
+        if [[ $phase == done ]]; then exit 0; fi
+        if [[ -n $legacy ]]; then rmdir -- "$legacy"; fi
+        # An early exit 0 is not a completed publication.
+        if (( $1 == 0 )); then exit 1; fi
+        exit "$1"
+    }
+    trap 'finish_view "$?"' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    for link in "$destination" "$cross"; do
+        if [[ -L $link ]]; then ln -P -- "$link" "$work/" || return; fi
+    done
     ln -s -- "$target" "$work/view" || return
+    if [[ -n $comparison ]]; then ln -s -- "$comparison" "$work/cross" || return; fi
     if [[ -d $destination && ! -L $destination ]]; then
         check_result_path "$destination" && ! mountpoint -q -- "$destination" || return 1
         legacy=$(mktemp -d -- "$case_dir/raw/legacy-$inspection_type.XXXXXXXX") || return
-        if ! chmod --reference="$case_dir/raw" -- "$legacy" ||
-            ! mv -T -- "$destination" "$legacy/$inspection_type"; then
-            rmdir -- "$legacy"
-            return 1
-        fi
+        chmod --reference="$case_dir/raw" -- "$legacy" || return
+        mv -T -- "$destination" "$legacy/$inspection_type" || return
     elif [[ -e $destination && ! -L $destination ]]; then
         return 1
     fi
-    if ! mv -fT -- "$work/view" "$destination"; then
-        if [[ -n $legacy ]]; then mv -T -- "$legacy/$inspection_type" "$destination"; fi
-        return 1
+    phase=switching
+    if [[ -n $comparison ]]; then
+        mv -fT -- "$work/cross" "$cross" || return
+    else
+        rm -f -- "$cross" || return
     fi
+    mv -fT -- "$work/view" "$destination" || return
+    phase=recording
+    stage "$final_stage" || return
+    phase=done
 )
 
 write_cross_check() (
@@ -336,11 +398,12 @@ write_cross_check() (
         if [[ ! -r $data ]]; then return 0; fi
         printf -v "$type" '%s' "$data"
     done
-    jq -n --slurpfile hw "$hardware" --slurpfile sw "$software" '
+    jq -ne --arg sn "$serial" --slurpfile hw "$hardware" --slurpfile sw "$software" '
         def inventory:
           .components | map(select(.serial!="") | {category, serial:(.serial | ascii_upcase)})
           | group_by([.category,.serial]) | map(.[0]+{count:length});
         $hw[0] as $h | $sw[0] as $s
+        | select($h.inspection.serial==$sn and $s.inspection.serial==$sn)
         | ($h | inventory) as $a | ($s | inventory) as $b
         | {serial:$h.inspection.serial,
            hardware:{started_at:$h.inspection.started_at,case_id:$h.inspection.case_id},
@@ -350,15 +413,19 @@ write_cross_check() (
            without_serial:{hardware:[$h.components[] | select(.serial=="")],
                            software:[$s.components[] | select(.serial=="")]} }
     ' > "$run_dir/.cross-check.tmp" || return
-    mv -fT -- "$run_dir/.cross-check.tmp" "$run_dir/cross-check.json"
+    mv -fT -- "$run_dir/.cross-check.tmp" "$run_dir/cross-check.json" || return
+    printf 'raw/%s/cross-check.json\n' "${run_dir##*/}"
 )
 
 publish_inspection_outputs() {
-    local target="raw/${run_dir##*/}"
+    local target="raw/${run_dir##*/}" comparison
+    published_run_dir=
     if [[ ${run_dir%/*} != "$case_dir/raw" ]]; then
         # A saved run from before timestamped archives stays in its original location.
         update_manifest --arg release "$release_type" '.inspection_type="software" | .release_type=$release' || return
         export_inspection_data "${1:-ready_for_review}" || return
+        publish_manycore_result || return
+        stage "${1:-ready_for_review}" || return
         printf 'SW 검수 자료 %s\n' "$run_dir" >&2
         return 0
     fi
@@ -370,12 +437,9 @@ publish_inspection_outputs() {
     fi
     update_manifest --arg type "$inspection_type" --arg archive "raw/${run_dir##*/}" '
         .outputs = {type:$type, directory:$type, archive:$archive, data:"inspection-data.json"}' || return
-    write_cross_check || return
-    publish_inspection_view "$target" || return
-    if [[ -f $run_dir/cross-check.json ]]; then
-        ln -s -- "raw/${run_dir##*/}/cross-check.json" "$run_dir/.cross-check.link" || return
-        mv -fT -- "$run_dir/.cross-check.link" "$case_dir/cross-check.json" || return
-    fi
+    comparison=$(write_cross_check) || return
+    publish_manycore_result || return
+    publish_inspection_view "$target" "$comparison" "${1:-ready_for_review}" || return
     printf '검수 자료 %s\n실행 이력 %s\n' "$case_dir/$inspection_type" "$run_dir" >&2
 }
 

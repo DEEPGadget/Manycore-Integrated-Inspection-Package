@@ -1,12 +1,12 @@
 # Capture DIMM readings published by the BMC over IPMI.
 # BMC 센서 읽기 (ipmitool sensor). ipmi_sensor_read [timeout 초]
-# - root: /dev/ipmi* 장치가 없으면 커널 모듈(ipmi_devintf, ipmi_si)을 한 번 올려 본다.
+# - root(조회 전용 monitor 제외): /dev/ipmi* 장치가 없으면 커널 모듈(ipmi_devintf, ipmi_si)을 한 번 올려 본다.
 # - root가 아니면 sudo -n(암호 묻지 않음)으로 먼저 시도하고, 안 되면 sudo 없이 실행한다.
 ipmi_sensor_read() {
     local seconds=${1:-30}
     command -v ipmitool >/dev/null || return 127
     if (( EUID == 0 )); then
-        if [[ ${MANYCORE_ISOLATED_PACKAGES:-0} != 1 ]] && ! compgen -G '/dev/ipmi*' >/dev/null && [[ -z ${ipmi_modprobe_tried:-} ]]; then
+        if [[ ${ipmi_read_only:-0} != 1 && ${MANYCORE_ISOLATED_PACKAGES:-0} != 1 ]] && ! compgen -G '/dev/ipmi*' >/dev/null && [[ -z ${ipmi_modprobe_tried:-} ]]; then
             ipmi_modprobe_tried=1
             modprobe ipmi_devintf 2>/dev/null || :
             modprobe ipmi_si 2>/dev/null || :

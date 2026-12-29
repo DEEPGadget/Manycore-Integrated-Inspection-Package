@@ -21,6 +21,32 @@ thermal_load_running() {
     return 1
 }
 
+thermal_request_stop() {
+    local work=$1 message=$2
+    shift 2
+    if ! mkdir -- "$work/.thermal-stop-lock" 2>/dev/null && [[ -d $work/.thermal-stop-lock ]]; then return 0; fi
+    printf '%s\n' "$message" > "$work/thermal-stop.log" || :
+    if (( $# )); then kill -TERM "$@" 2>/dev/null || :; fi
+    if [[ ${burn_quiet:-0} != 1 ]]; then printf '%s\n' "$message" >&2 || :; fi
+}
+
+# TT-Burnin은 hwmon과 별도로 칩 자체 한계를 검사한다. 보드 복구(최대 120초)를
+# 기다리지 않고 다른 부하도 중단한다. 시작에 성공한 이번 실행의 TT만 감시한다.
+thermal_watch_tt_stop() {
+    local work=$1 marker=${1%/*}/burnin-tt/thermal-stop.log
+    shift
+    while [[ ! -e $work/thermal-stop.log ]]; do
+        if [[ -s $marker ]]; then
+            thermal_request_stop "$work" "$(<"$marker")" "$@"
+            return
+        fi
+        thermal_load_running "$@" || break
+        sleep 1
+    done
+    # 마지막 PID가 종료되기 직전에 쓴 기록도 공통 판정에 반영한다.
+    if [[ -s $marker && ! -e $work/thermal-stop.log ]]; then thermal_request_stop "$work" "$(<"$marker")"; fi
+}
+
 thermal_watch() {
     local work=$1 sensor=$2 limit=$3 sample trigger name value message hottest previous= next=$SECONDS interval=5 source=$2
     shift 3
@@ -65,13 +91,10 @@ thermal_watch() {
         ' <<< "$sample")
         [[ -n $trigger ]] || continue
         thermal_load_running "$@" || return 0
-        if ! mkdir -- "$work/.thermal-stop-lock" 2>/dev/null && [[ -d $work/.thermal-stop-lock ]]; then return 0; fi
         IFS=$'\t' read -r name value <<< "$trigger"
         printf -v message '과열 종료 요청: %s | %s | 센서 %s | 측정 %s °C | 한계 %s °C' \
             "$(timestamp)" "$source" "$name" "$value" "$limit"
-        printf '%s\n' "$message" > "$work/thermal-stop.log" || :
-        kill -TERM "$@" 2>/dev/null || :
-        if [[ ${burn_quiet:-0} != 1 ]]; then printf '%s\n' "$message" >&2 || :; fi
+        thermal_request_stop "$work" "$message" "$@"
         return
     done
 }
@@ -85,7 +108,14 @@ start_thermal_guard() {
     if [[ ! -f $work/dimm-temperatures.tsv ]]; then
         printf 'measured_at\tphase\tsensor\ttemperature_c\n' > "$work/dimm-temperatures.tsv"
     fi
-    for vendor in $vendors; do entries+=("ACCEL:$vendor:$limit"); done
+    for vendor in $vendors; do
+        entries+=("ACCEL:$vendor:$limit")
+        if [[ $vendor == tenstorrent ]]; then
+            thermal_watch_tt_stop "$work" "$@" &
+            thermal_watchers+=("$!")
+            active+=("$!")
+        fi
+    done
     for entry in "${entries[@]}"; do
         thermal_watch "$work" "${entry%:*}" "${entry##*:}" "$@" &
         thermal_watchers+=("$!")

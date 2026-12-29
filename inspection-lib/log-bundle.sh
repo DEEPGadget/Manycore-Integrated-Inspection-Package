@@ -6,7 +6,7 @@ collect_grabber_archive() {
     if [[ ! -r $script && $setup_workdir == "$manycore_build_dir" ]]; then
         script="$script_dir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
     fi
-    if [[ ! -r $script && $mode != collect ]]; then
+    if [[ ! -r $script ]] && (( isolate_packages )); then
         script="$setup_workdir/projects/deepgadget-log-grabber/deepgadget-log-grabber.sh"
         printf '[진단] Log-Grabber 소스 준비\n' >&2
         run_command_live 300 "$work/grabber-setup.stdout" "$work/grabber-setup.stderr" \
@@ -113,7 +113,7 @@ collect_event_attachment() {
 }
 
 collect_log_bundle() {
-    local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size
+    local id=32_log_bundle raw=raw/32_log_bundle.log work path name mime size present
     local status=collected summary= attachments='[]' grabber_failure= inventory_ready=0
     local -a files=(attachments/log-grabber.tar.gz attachments/installed-packages.tsv attachments/var-log.tar.gz)
     mkdir -p -- "$run_dir/attachments"
@@ -158,8 +158,9 @@ collect_log_bundle() {
         status=error
         summary+=$'\nIPMI SEL 원본 수집 오류 · 원본 확인'
     fi
-    if [[ -n $(accel_present) ]]; then
-        if ! collect_inspection_diagnostics "$work" "$(accel_present)" 0 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
+    present=$(accel_present)
+    if [[ -n $present ]]; then
+        if ! collect_inspection_diagnostics "$work" "$present" 0 2>&1 | tee -a -- "$run_dir/$raw" >&2; then
             status=error
             summary+=$'\n가속기 진단 수집 오류 · 원본 확인'
         fi
@@ -208,8 +209,8 @@ collect_diagnostics() {
 
 logs_only() {
     collect_diagnostics
-    finish_independent_result
-    stage ready_for_review
+    finish_independent_result || return 2
+    stage ready_for_review || return 2
     printf '진단 결과: %s\n' "$run_dir"
 }
 

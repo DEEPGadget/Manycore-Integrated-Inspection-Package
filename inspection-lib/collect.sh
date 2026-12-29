@@ -24,12 +24,12 @@ persistence_view() { printf 'GPU | Persistence Mode\n'; csv_view; }
 # 동작하지 않는 장비 대비용. 명시적인 신규 SW run만 호스트 변경을 허용한다.
 # 인자: $1 유닛 설치 디렉터리(기본 /etc/systemd/system — 검증용 재지정 가능).
 remediate_nvidia_persistence() {
-    [[ ${factory_run:-0} == 1 && $mode == start && $inspection_type == software && $release_type == new ]] || return 0
+    allow_host_changes || return 0
     local unit_dir=${1:-/etc/systemd/system}
     local raw=$run_dir/raw/24_persistence.log
     local unit_src=$script_dir/setup/nvidia-persistence.service
     local unit_name=nvidia-persistence.service
-    local idx pstate total=0 enabled=0 disabled=0 na=0
+    local idx pstate total=0 disabled=0 na=0
     local orig_body action fail= unit_output post_csv post_view post status=collected
     [[ -s $raw ]] || return 0
     while IFS=',' read -r idx pstate; do
@@ -37,13 +37,13 @@ remediate_nvidia_persistence() {
         [[ -n $idx ]] || continue
         total=$(( total + 1 ))
         case $pstate in
-            Enabled) enabled=$(( enabled + 1 )) ;;
+            Enabled) ;;
             Disabled) disabled=$(( disabled + 1 )) ;;
             *) na=$(( na + 1 )) ;;
         esac
     done < "$raw"
     (( disabled > 0 )) || return 0
-    orig_body=$(printf 'GPU | Persistence Mode\n'; csv_view < "$raw") || orig_body='원본 상태 확인 불가'
+    orig_body=$(persistence_view < "$raw") || orig_body='원본 상태 확인 불가'
     if (( EUID != 0 )) || ! command -v systemctl >/dev/null 2>&1; then
         write_result 24_persistence collected \
             "$orig_body"$'\n\n자동 조치 생략: 관리자 권한 또는 systemctl 없음' "raw/24_persistence.log"
@@ -86,20 +86,39 @@ remediate_nvidia_persistence() {
     write_result 24_persistence "$status" "$orig_body"$'\n'"$action$post" "raw/24_persistence.log"
     return 0
 }
+# Keep empty TSV fields in place. The fourth field is the component serial.
+normalize_component_serials() {
+    awk -F '\t' -v OFS='\t' '{
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", $4)
+        if (tolower($4) ~ /^(unknown|not specified|not available|not applicable|none|n\/a|\[n\/a\]|0+|default string|to be filled by o\.e\.m\.)$/) $4=""
+        print
+    }'
+}
+
+dimm_rows() {
+    awk -F ':[[:blank:]]*' -v OFS='\t' '
+        function emit() {
+            if (size ~ /^[0-9]+ [KMGT]B$/ && size+0>0) print slot,bank,size,sn,speed,vendor,part
+            slot=bank=size=sn=speed=vendor=part=""
+        }
+        /^Memory Device$/ {emit(); active=1; next}
+        /^Handle / {emit(); active=0; next}
+        !active {next}
+        {sub(/[[:space:]]+$/,"",$2)}
+        /^[[:space:]]+Locator:/ {slot=$2}
+        /^[[:space:]]+Bank Locator:/ {bank=$2}
+        /^[[:space:]]+Size:/ {size=$2}
+        /^[[:space:]]+Manufacturer:/ {vendor=$2}
+        /^[[:space:]]+Part Number:/ {part=$2}
+        /^[[:space:]]+Serial Number:/ {sn=$2}
+        /^[[:space:]]+Configured (Memory |Clock )?Speed:/ {speed=$2}
+        END {emit()}'
+}
+
 memory_view() {
-    awk -F': ' '
-      function row() { if (size!="" && size!="No Module Installed" && size!="0 MB") {
-        if(!n++) print "슬롯 | Bank Locator | 용량 | 속도 | 제조사 | S/N"
-        print slot " | " (bank=="" ? "-" : bank) " | " size " | " speed " | " vendor " | " serial
-      } }
-      /^Memory Device$/ {row(); slot=bank=size=speed=vendor=serial=""}
-      /^[[:space:]]+Locator: / {slot=$2}
-      /^[[:space:]]+Bank Locator: / {bank=$2}
-      /^[[:space:]]+Size: / {size=$2}
-      /^[[:space:]]+Configured Memory Speed: / {speed=$2}
-      /^[[:space:]]+Manufacturer: / {vendor=$2}
-      /^[[:space:]]+Serial Number: / {serial=$2}
-      END {row()}'
+    dimm_rows | normalize_component_serials | awk -F '\t' '
+        NR==1 {print "슬롯 | Bank Locator | 용량 | 속도 | 제조사 | S/N"}
+        {print $1 " | " ($2=="" ? "-" : $2) " | " $3 " | " $5 " | " $6 " | " ($4=="" ? "-" : $4)}'
 }
 storage_view() {
     jq -er '.blockdevices | map(select(.type == "disk"))
@@ -109,9 +128,8 @@ storage_view() {
 }
 
 inspection_media_disks() {
-    local boot host
-    host=$(hostname) || host=
-    if [[ ${os_context:-} == test-ssd ]] || is_test_ssd_host "$host"; then
+    local boot
+    if [[ ${os_context:-} == test-ssd ]]; then
         boot=$(findmnt -n -o MAJ:MIN --mountpoint /) || boot=
         boot=${boot//[[:space:]]/}
         if [[ $boot =~ ^[0-9]+:[0-9]+$ ]]; then
@@ -139,7 +157,7 @@ inspection_media_pcie_addresses() {
             fi
             node=${node%/*}
         done
-    done < <(inspection_media_disks)
+    done
 }
 
 inspection_media_usb_addresses() {
@@ -333,7 +351,11 @@ pcie() {
 
     if run_command 30 "$inventory" "$run_dir/raw/12_pcie-inventory.stderr" lspci -Dnnvv &&
         [[ -s $inventory ]]; then
-        media=$(inspection_media_pcie_addresses)
+        if (( $# >= 3 )); then
+            media=$3
+        else
+            media=$(inspection_media_disks | inspection_media_pcie_addresses)
+        fi
         if (( collect_inventory )) || [[ ! -f $onboard_raw ]]; then
             if ! run_command 30 "$onboard_raw" "$run_dir/raw/10_other_pci-onboard.stderr" dmidecode -t 41; then
                 : > "$onboard_raw"
@@ -408,7 +430,7 @@ collect_baseline() {
     fi
     capture 09_infiniband rdma_view 30 rdma link show
     raid 11_raid_status /c0 show
-    pcie '부하 시험 전' 1
+    pcie '부하 시험 전' 1 "$(printf '%s\n' "${excluded_disks[@]}" | inspection_media_pcie_addresses)"
     capture 13_network network_view 30 ip -j address show
     collect_inspection_usb "${excluded_disks[@]}"
     capture 15_psu psu_view 30 ipmitool sensor
@@ -457,7 +479,7 @@ collect_inventory() {
 inspect_only() {
     record_accelerators || printf '가속기 감지 실패 · 일반 수집 계속\n' >&2
     collect_inventory
-    finish_independent_result
+    finish_independent_result || return 2
     publish_for_review
 }
 

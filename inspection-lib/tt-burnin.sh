@@ -36,12 +36,14 @@ tt_burnin_samples() {
         END {for (id in peak) print id "\t" peak[id] "\t" limit[id]}'
 }
 
-tt_burnin_supervise() (
+# 항상 백그라운드에서 호출한다. 별도 ( ... )를 중첩하면 $!가 TERM 트랩이 없는
+# 바깥 셸을 가리켜 보드 복구가 끝나기 전에 wait가 반환한다.
+tt_burnin_supervise() {
     local executable=$1 work=$2 log=$3 seconds=$4 limit=$5
     local input pid viewer rc=0 status=0 startup=$SECONDS start=-1 stop=-1
     local samples trigger size previous_size=0 last_sample=$SECONDS inspected_size=0
     local measurements="$work/temperatures.tsv"
-    trap 'status=130' INT TERM
+    trap 'if (( status == 0 )); then status=130; fi' INT TERM
     : > "$log"
     printf 'timestamp\tchip_id\tcelsius\tdevice_limit_c\n' > "$measurements"
     mkfifo -- "$work/input" || exit 2
@@ -84,7 +86,8 @@ tt_burnin_supervise() (
                     awk -v at="$(timestamp)" '{print at "\t" $0}' <<< "$samples" >> "$measurements"
                     trigger=$(awk -F '\t' -v limit="$limit" '$2+0>=limit || ($3+0>0 && $2+0>=$3+0) {print; exit}' <<< "$samples")
                     if [[ -n $trigger ]]; then
-                        printf 'Tenstorrent 온도 한계 도달 · 칩/온도/장치 한계 %s\n' "$trigger" > "$work/thermal-stop.log"
+                        printf '[%s] Tenstorrent 온도 한계 도달 · 공통 한계 %s °C · 칩/온도/장치 한계 %s\n' \
+                            "$(timestamp)" "$limit" "$trigger" > "$work/thermal-stop.log"
                         if [[ ${burn_quiet:-0} != 1 ]]; then cat "$work/thermal-stop.log" >&2; fi
                         status=2
                     fi
@@ -113,7 +116,7 @@ tt_burnin_supervise() (
         grep -Eq 'Traceback|Exception in thread' "$log"; then
         exit 2
     fi
-)
+}
 
 # 버닝 시작: 성공하면 accel_burn_pid에 부하 PID를 둔다. 실패 사유는 burnin-tt/start-error.txt.
 tt_burn_start() {
@@ -145,6 +148,14 @@ tt_burn_start() {
     accel_burn_pid=$!
 }
 
+tt_load_recorded() {
+    local samples="$1/burnin-tt/temperatures.tsv" log="$1/raw/25_tt_burnin.log"
+    [[ -s $samples && -s $log ]] || return 1
+    awk -F '\t' 'NR>1 && NF==4 && $1!="" && $2~/^[0-9]+$/ &&
+        $3~/^[0-9]+(\.[0-9]+)?$/ && $4~/^[0-9]+(\.[0-9]+)?$/ {found=1; exit}
+        END {exit !found}' "$samples" && [[ -n $(tt_burnin_samples < "$log") ]]
+}
+
 # 버닝 결과를 25_burnin에 붙인다. <run_dir> <부하 종료 코드> <25_burnin을 새로 쓸지 0/1>
 tt_burn_finish() {
     local run_dir=$1 rc=$2 append_result=$3 work="$1/burnin-tt" raw=raw/25_tt_burnin.log status=collected report
@@ -154,10 +165,10 @@ tt_burn_finish() {
     else
         if [[ -s $work/thermal-stop.log ]]; then
             thermal_abort=1
+            status=error
             cat "$work/thermal-stop.log" >> "$run_dir/$raw"
         fi
         if (( rc )); then status=error; fi
-        if [[ -r $work/temperatures.tsv && $(wc -l < "$work/temperatures.tsv") -gt 1 ]]; then burn_ran=1; fi
         report=$(printf 'Tenstorrent TT-Burnin · 전체 칩 · 요청 %s초 · 종료 코드 %s\n\n' "$burn_seconds" "$rc"
             awk -F '\t' 'BEGIN {print "부하 전 장치 | 센서 | 온도 (°C)"}
                 {print $2 " | " $3 " | " $4}
@@ -167,6 +178,12 @@ tt_burn_finish() {
                 NR>1 {if(!($2 in peak) || $3+0>peak[$2]+0) peak[$2]=$3}
                 END {for (id in peak) print id " | " peak[id]; if(NR<=1) print "부하 중 온도 미수집"}' \
                 "$work/temperatures.tsv" 2>/dev/null)
+        if tt_load_recorded "$run_dir"; then
+            burn_ran=1
+        else
+            status=error
+            report+=$'\nTenstorrent 부하 진행·온도 기록 미확인'
+        fi
         if grep -Fq 'Failed to set power state' "$run_dir/$raw"; then
             report+=$'\n\n''전력 상태 설정 실패 · TT-Burnin이 펌웨어 18.12.0 이상 또는 전원 사이클 확인을 요구했습니다.'
         fi

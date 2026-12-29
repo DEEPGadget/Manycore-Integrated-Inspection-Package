@@ -2,197 +2,177 @@
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
 
 record_accelerators() {
-    accelerators=$(detect_accelerators) || return
-    update_manifest --arg found "$accelerators" '.accelerators = ($found | split("\n") | map(select(length>0)))'
+    accelerators=$(detect_accelerators) || { accelerators=; return 1; }
+    if ! update_manifest --arg found "$accelerators" '.accelerators = ($found | split("\n") | map(select(length>0)))'; then
+        stage blocked || :
+        die '가속기 감지 결과를 저장할 수 없습니다.'
+    fi
 }
 
 save_options() {
     local -a flags=()
     if (( run_tests )); then flags+=(--run-tests); fi
-    if (( installed )); then flags+=(--installed); fi
-    if (( install_docker )); then flags+=(--install-docker); fi
     if (( ! install_cuda )); then flags+=(--no-cuda); elif (( ! install_nccl )); then flags+=(--no-nccl); fi
     jq -n --args '$ARGS.positional' -- \
         --case-id "$case_id" --serial "$serial" --os-context "$os_context" \
-        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" --rngd-tool-dir "$rngd_tool_dir" \
-        --setup "$setup_script" --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
+        --output "$output" --scratch "$scratch" --burnin "$burnin" --nccl "$nccl" --fio "$fio_bin" --fio-profile "$fio_profile" \
+        --setup-workdir "$setup_workdir" --result-group "$result_group" --burn-seconds "$burn_seconds" \
         --memory-mib "$memory_mib" --gpus "$burn_gpus" \
         --gpu-temp-limit "$gpu_temp_limit" --cpu-temp-limit "$cpu_temp_limit" --dimm-temp-limit "$dimm_temp_limit" --idle-seconds "$idle_seconds" \
-        --driver "$driver" --cuda "$cuda" --burning "$burning" --inspection-type "$inspection_type" --release-type "$release_type" \
-        "${flags[@]}" > "$run_dir/.resume.json"
+        --burning "$burning" --inspection-type "$inspection_type" --release-type "$release_type" \
+        "${flags[@]}" > "$run_dir/.resume.json" || return 2
     chmod 600 -- "$run_dir/.resume.json"
 }
 
+# Only requested workloads can make an inspection fail its preflight.
+# A failed accelerator or NCCL build must not suppress independent loads.
 prepare_tests() {
-    local tool nvme_rc=0 nvme_selection_error=
-    local -a missing=() required=()
-    if (( ! run_tests )); then
-        write_result "${prepare_item:-00_prepare}" collected '기본 수집 모드 · 부하 시험 생략'
-        return 0
+    local vendor reason nvme_rc=0 nvme_selection_error= message= status=collected
+    local -a missing=()
+    if (( ! run_tests )) || [[ $burning == off && -n $nccl_skip_reason ]]; then
+        write_result 00_prepare collected '수집 전용 · 부하 및 NCCL 시험 생략'
+        return
     fi
     if (( EUID != 0 )); then
-        write_result "${prepare_item:-00_prepare}" error '부하 시험에는 관리자 권한이 필요합니다.'
+        write_result 00_prepare error '부하 시험에는 관리자 권한이 필요합니다.'
         return 1
     fi
-    if [[ $burning != cpu-only && ( $burning != off || ${isolate_packages:-0} != 1 ) ]] &&
-        { [[ -z $accelerators ]] || grep -q '^unsupported:' <<< "$accelerators"; }; then
-        write_result "${prepare_item:-00_prepare}" error '지원되는 가속기를 확인할 수 없습니다. PCI ID와 장착 상태를 확인하세요.'
+    if (( burn_gpu )) && ! accel_any_present; then
+        write_result 00_prepare error '해당 버닝 프로필을 지원하는 가속기가 없습니다.'
         return 1
     fi
-    if [[ $burning == gpu-only ]]; then
-        if ! accel_any_present; then
-            write_result "${prepare_item:-00_prepare}" error '해당 버닝 프로필에 필요한 가속기가 없습니다.'
-            return 1
-        fi
-    fi
-    if (( burn_cpu )); then
-        required+=(sensors)
-        # CPU·RAM 부하는 stress-ng를 쓰고, 없으면 stress로 돈다
-        have stress-ng || required+=(stress)
-    fi
-    if [[ $burning != cpu-only ]] && has_accelerator nvidia; then
-        if (( ! ${isolate_packages:-0} )); then required+=(nvidia-smi); fi
-        if (( burn_gpu && ! burn_cpu )); then required+=(sensors); fi
-    fi
-    for tool in "${required[@]}"; do have "$tool" || missing+=("$tool"); done
+    if (( burn_cpu || burn_gpu )); then have sensors || missing+=(sensors); fi
+    if (( burn_cpu )); then have stress-ng || have stress || missing+=(stress-ng); fi
     if (( ${#missing[@]} )); then
-        write_result "${prepare_item:-00_prepare}" error "시험 도구 미설치: ${missing[*]}"
+        write_result 00_prepare error "시험 도구 미설치: ${missing[*]}"
         return 1
-    fi
-    if (( burn_gpu && ${isolate_packages:-0} )); then
-        local vendor
-        while IFS= read -r vendor; do
-            [[ -n $vendor && $vendor != nvidia ]] || continue
-            if ! accel_call "$vendor" driver_ready; then
-                unavailable_vendors[$vendor]="$vendor 드라이버 미준비"
-            elif ! ensure_vendor_workload "$vendor"; then
-                unavailable_vendors[$vendor]="$vendor 격리 번인 도구 준비 실패"
-            fi
-            if [[ -n ${unavailable_vendors[$vendor]:-} ]]; then
-                dependency_failed=1
-                printf '%s\n' "${unavailable_vendors[$vendor]}" >&2
-            fi
-        done < <(accel_present)
-    fi
-    if (( burn_gpu )) && has_accelerator furiosa-rngd && [[ -z ${unavailable_vendors[furiosa-rngd]:-} && -z $rngd_tool_dir ]]; then
-        local cached_rngd
-        if [[ -d $manycore_build_dir ]] && ! lock_rngd_build; then
-            write_result "${prepare_item:-00_prepare}" error '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.'
-            return 1
-        fi
-        if cached_rngd=$(existing_rngd_tool_dir); then rngd_tool_dir=$cached_rngd; fi
-        if ! rngd_burn_ready && [[ $mode != collect ]]; then
-            write_result "${prepare_item:-00_prepare}" error 'RNGD 버닝 빌드가 없습니다. 원본 raw/setup-furiosa-rngd-burn-tool.log를 확인하세요.'
-            return 1
-        fi
-    fi
-    if [[ $burning != cpu-only ]] && has_accelerator nvidia; then
-        if (( isolate_packages )) && ! accel_call nvidia driver_ready; then
-            gpu_burn_skip_reason='NVIDIA 드라이버 확인 실패 · 이 장치의 번인을 실행하지 않습니다.'
-            dependency_failed=1
-        elif ! prepare_nvidia_tests; then
-            return 1
-        fi
     fi
     if (( burn_cpu )) && ! prepare_memory_plan; then
-        write_result "${prepare_item:-00_prepare}" error 'RAM 시험에 사용할 메모리 여유를 확인할 수 없습니다.'
+        write_result 00_prepare error 'RAM 시험에 사용할 메모리 여유를 확인할 수 없습니다.'
         return 1
     fi
-    nvme_burn=0
-    if [[ $burning == full ]]; then
+    if (( plan_nvme )); then
         select_nvme_burn_mounts || nvme_rc=$?
-        if (( nvme_rc == 2 )); then
-            write_result "${prepare_item:-00_prepare}" error "$nvme_selection_error"
-            return 1
-        fi
-        if (( nvme_rc == 0 )); then
-            if [[ -n $fio_bin ]]; then
-                if [[ ! -f $fio_bin || ! -x $fio_bin ]]; then
-                    write_result "${prepare_item:-00_prepare}" error "지정한 fio 실행 파일을 찾지 못했습니다. $fio_bin"
+        case $nvme_rc in
+            0)
+                if [[ -z $fio_bin ]] && ! have fio; then
+                    write_result 00_prepare error 'NVMe 시험에 필요한 fio가 없습니다.'
                     return 1
                 fi
-            elif ! have fio; then
-                write_result "${prepare_item:-00_prepare}" error 'NVMe 버닝에 필요한 fio가 설치되어 있지 않습니다. 설치하거나 --fio FILE을 지정하세요.'
-                return 1
-            fi
-            if [[ ! -r $(fio_profile_file) ]]; then
-                write_result "${prepare_item:-00_prepare}" error "fio 프로필을 찾지 못했습니다. $(fio_profile_file)"
-                return 1
-            fi
-            printf 'NVMe 부하 fio: %s · 프로필 %s\n' "${fio_bin:-$(command -v fio)}" "$(fio_profile_file)" >&2
-            nvme_burn=1
+                printf 'NVMe 부하 fio: %s · 프로필 %s\n' "${fio_bin:-$(command -v fio)}" "$(fio_profile_file)" >&2
+                nvme_burn=1 ;;
+            1) printf '시험 가능한 NVMe 대상 없음 · 디스크 부하 생략\n' >&2 ;;
+            *) write_result 00_prepare error "${nvme_selection_error:-NVMe 대상 조회 실패}"; return 1 ;;
+        esac
+    fi
+    if (( burn_gpu )) || [[ -z $nccl_skip_reason ]]; then
+        if has_accelerator nvidia; then
+            prepare_nvidia_tests || return 1
+        elif [[ -z $nccl_skip_reason ]]; then
+            nccl_unavailable 'NVIDIA NCCL 시험 대상 없음'
         fi
     fi
-    local ready_message="부하 시험 실행 도구 확인 완료 · ${accelerators//$'\n'/, }"
-    if (( ${skip_install:-0} )); then ready_message="설치 생략 · $ready_message"; fi
-    write_result "${prepare_item:-00_prepare}" collected "$ready_message"
+    if (( burn_gpu )); then
+        while IFS= read -r vendor; do
+            [[ -n $vendor && $vendor != nvidia ]] || continue
+            if ! _host_driver_ready "$vendor"; then
+                reason="$vendor 드라이버 미준비"
+            elif ! prepare_npu_test "$vendor"; then
+                reason="$vendor 번인 도구 준비 실패"
+            else
+                burn_npus+=("$vendor")
+                continue
+            fi
+            accel_skip_notes+="${accel_skip_notes:+$'\n'}$reason"
+        done < <(accel_present)
+        while IFS= read -r vendor; do
+            [[ $vendor == unsupported:* ]] || continue
+            accel_skip_notes+="${accel_skip_notes:+$'\n'}미지원 가속기: ${vendor#*:}"
+        done <<< "$accelerators"
+    fi
+    if [[ -n $accel_skip_notes || -n $nccl_error ]]; then
+        status=error
+        message="일부 시험 준비 실패 · 가능한 시험만 진행${accel_skip_notes:+$'\n'$accel_skip_notes}${nccl_error:+$'\n'$nccl_error}"
+        printf '%s\n' "$message" >&2
+    else
+        message="시험 도구 확인 완료 · ${accelerators//$'\n'/, }"
+    fi
+    write_result 00_prepare "$status" "$message"
+}
+
+prepare_npu_test() {
+    local vendor=$1
+    if [[ $vendor == furiosa-rngd && -d $manycore_build_dir ]] && ! lock_rngd_build; then
+        printf '다른 프로세스가 RNGD 빌드 또는 버닝을 진행 중입니다.\n' >&2
+        return 1
+    fi
+    if (( isolate_packages )); then
+        ensure_vendor_workload "$vendor"
+    elif [[ $vendor == furiosa-rngd ]]; then
+        rngd_tool_dir=$(existing_rngd_tool_dir)
+    else
+        isolated_tt_burnin=$(existing_tt_executable)
+    fi
+}
+
+# An automatic communication test is conditional on at least two GPUs. An
+# explicit nccl request with no eligible target is an error, not a silent skip.
+nccl_unavailable() {
+    if [[ $mode == nccl || -n $nccl ]]; then nccl_error=$1; else nccl_skip_reason=$1; fi
 }
 
 prepare_nvidia_tests() {
     local detected
     local -a selected=()
-    if ! detected=$(timeout -k 5 30 nvidia-smi -L 2>&1); then
-        write_result "${prepare_item:-00_prepare}" error 'nvidia-smi에서 GPU를 조회할 수 없습니다.'
-        return 1
-    fi
-    available_gpu_count=$(grep -c '^GPU [0-9]' <<< "$detected") || :
-    if (( available_gpu_count == 0 )); then
-        write_result "${prepare_item:-00_prepare}" error '검수에 사용할 NVIDIA GPU가 없습니다.'
-        return 1
+    if ! detected=$(accel_nvidia_devices) ||
+       ! available_gpu_count=$(grep -c '^GPU [0-9]' <<< "$detected"); then
+        if (( burn_gpu )); then accel_skip_notes='NVIDIA 드라이버 또는 GPU 조회 실패'; fi
+        if [[ -z $nccl_skip_reason ]]; then nccl_error='NCCL 대상 GPU 조회 실패'; fi
+        return 0
     fi
     selected_gpu_count=$available_gpu_count
     if [[ $burn_gpus != all ]]; then
         if ! burn_gpu_uuids=$(burn_gpu_mask "$detected"); then
-            write_result "${prepare_item:-00_prepare}" error "GPU 버닝 대상이 없거나 중복됐습니다. --gpus $burn_gpus"
+            write_result 00_prepare error "GPU 시험 대상을 확인하세요. --gpus $burn_gpus"
             return 1
         fi
         IFS=, read -ra selected <<< "$burn_gpus"
         selected_gpu_count=${#selected[@]}
     fi
-    if [[ $inspection_type == software ]] && (( ! install_nccl )) && [[ -z $nccl ]]; then
-        printf 'NCCL 미설치 옵션(--no-cuda/--no-nccl) · NCCL 시험을 생략합니다.\n' >&2
-    elif [[ $inspection_type == software ]] && (( ! burn_phase_only && selected_gpu_count >= 2 )); then
-        if [[ -z $nccl ]]; then
-            nccl=$(find_cached_nccl) || nccl=
-            if [[ -z $nccl ]] && (( isolate_packages && install_nccl )); then
-                if ! ensure_isolated_nccl_tests; then
-                    dependency_failed=1; nccl=
-                    printf '격리 NCCL 준비 실패 · 다른 부하는 계속합니다.\n' >&2
+    if [[ -z $nccl_skip_reason ]]; then
+        if (( selected_gpu_count < 2 )); then
+            nccl_unavailable "NCCL 시험에는 GPU 2개 이상 필요 · 선택 ${selected_gpu_count}개"
+        elif [[ -z $nccl ]]; then
+            if ! nccl=$(existing_nccl_executable); then
+                nccl=
+                if (( ! isolate_packages || ! install_nccl )) || ! ensure_isolated_nccl_tests; then
+                    nccl_error='NCCL 실행 파일 미준비 · install nccl-tests 또는 --nccl FILE 확인'
                 fi
             fi
         fi
-        if [[ ! -x $nccl && $release_type != add && $release_type != rma ]] && (( ! ${isolate_packages:-0} )); then
-            write_result "${prepare_item:-00_prepare}" error "NCCL 실행 파일 확인 필요 · ${nccl:-CUDA와 NCCL 패키지·빌드 로그를 확인하거나 --nccl FILE을 지정하세요.}"
-            return 1
-        fi
     fi
-    (( burn_gpu )) || return 0
-    if (( ${isolate_packages:-0} )) && [[ -z $burnin ]]; then
-        if ! ensure_vendor_workload nvidia; then
-            gpu_burn_skip_reason='NVIDIA 번인 의존성 준비 실패 · 다른 부하는 계속합니다.'
-            dependency_failed=1
-        fi
-        if [[ -n $gpu_burn_skip_reason ]]; then
-            printf '%s\n' "$gpu_burn_skip_reason" >&2
+    if (( burn_gpu )); then
+        if [[ -n $burnin ]]; then
+            burn_nvidia=1
+        elif (( isolate_packages )) && ensure_vendor_workload nvidia; then
+            burn_nvidia=1
+        elif (( ! isolate_packages )) && gadget_dir=$(existing_gadget_dir); then
+            burn_nvidia=1
         else
-            printf 'NVIDIA 버닝 실행기: %s\n' "$gadget_dir/gadget_burn" >&2
+            accel_skip_notes='NVIDIA 번인 실행기 준비 실패'
         fi
-        return 0
+        if (( burn_nvidia )); then printf 'NVIDIA 버닝 실행기: %s\n' "${burnin:-$gadget_dir/gadget_burn}" >&2; fi
     fi
-    if [[ -n $burnin ]]; then
-        if [[ ! -f $burnin || ! -x $burnin ]]; then
-            write_result "${prepare_item:-00_prepare}" error "GPU 버닝 실행 파일을 찾지 못했습니다. $burnin"
-            return 1
-        fi
-        if (( ! burn_cpu )) && ! grep -Fq -- '--no-cpu' "$burnin"; then
-            write_result "${prepare_item:-00_prepare}" error 'GPU 단독 실행에는 --no-cpu를 지원하는 버닝 스크립트가 필요합니다.'
-            return 1
-        fi
+}
+
+# Numeric selectors require a live mapping before a host-changing operation.
+# Never guess a GPU ordinal from PCI enumeration alone.
+requested_gpu_uuids() {
+    local burn_gpus=$1 devices
+    if ! devices=$(accel_nvidia_devices) || ! burn_gpu_mask "$devices"; then
+        printf 'NVIDIA GPU 번호를 검증할 수 없습니다: %s. 드라이버와 장치 목록을 확인하세요.\n' "$burn_gpus" >&2
+        return 2
     fi
-    if (( ! isolate_packages )) && [[ -z $burnin ]]; then
-        gadget_dir=$(existing_gadget_dir) || { write_result "${prepare_item:-00_prepare}" error '기존 gadget_burn 실행 파일을 확인하세요.'; return 1; }
-    fi
-    printf 'NVIDIA 버닝 실행기: %s\n' "${burnin:-"$gadget_dir/gadget_burn"}" >&2
 }
 
 burn_gpu_mask() {

@@ -12,7 +12,7 @@ while (( $# )); do
         --burn) burn=1 ;;
         --time)
             if [[ ! ${2:-} =~ ^[1-9][0-9]{0,7}$ ]]; then
-                printf '--time에는 초 단위 양수를 지정하세요.\n' >&2
+                printf '%s\n' '--time에는 초 단위 양수를 지정하세요.' >&2
                 exit 2
             fi
             shift ;;
